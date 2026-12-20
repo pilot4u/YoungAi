@@ -44,7 +44,7 @@ static void probe(asst_phone_st *st) {
     asst_realadb_probe(st);   /* 探针自己会 memset: 开关值必须写在它之后, 否则被清成 false */
     st->enabled = switch_on();
     st->viewers = asst_phone_video_viewers();
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(_WIN32)
     snprintf(st->err, sizeof st->err, "real phone adb is only wired on Linux hosts (gguf/phone/adbtools)"); st->supported = false; return;
 #endif
     if (!st->supported) { snprintf(st->state, sizeof st->state, "%s", st->enabled ? "error" : "off"); return; }

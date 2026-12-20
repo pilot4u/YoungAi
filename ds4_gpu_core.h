@@ -227,6 +227,8 @@ uint64_t ds4_gpu_recommended_max_working_set_bytes(void);
 uint64_t ds4_gpu_current_allocated_bytes(void);
 /* 设备名(Metal: MTLDevice.name; CUDA: cudaDeviceProp.name), 初始化前是空串。服务端监控页(/metrics hardware_static.gpu_name)用。 */
 const char *ds4_gpu_device_name(void);
+/* 1 = CUDA 上下文已触发粘滞致命异常(Xid 13/43, IllegalAddress/LaunchFailure 等), 后续同步与释放会卡死或无意义, 服务端应退进程交由 OS 回收。 */
+int ds4_gpu_has_fatal_error(void);
 /* P2.1 cross-layer router prediction prefetch (project.md): register one routed
  * MoE layer's router metadata so the backend can re-evaluate the next layer's
  * router on the CPU during decode and issue async read-ahead for the predicted
@@ -258,6 +260,19 @@ int ds4_gpu_q8r_preload(const void *model_map, uint64_t model_size, uint64_t off
 int ds4_gpu_should_use_managed_kv_cache(uint64_t kv_cache_bytes, uint64_t context_bytes);
 void ds4_gpu_set_quality(bool quality);
 void ds4_gpu_print_memory_report(const char *label);
+
+/* Strata 三层(VRAM/RAM/SSD)专家级动态缓存池契约(CUDA 实现, Metal 统一内存为空操作) */
+void ds4_gpu_query_vram(uint64_t *free_b, uint64_t *total_b);
+void ds4_gpu_tier_set_vram_cap(uint64_t bytes);
+int  ds4_gpu_tier_init(const void *model_map, uint64_t model_size, uint32_t n_layer, uint32_t n_expert,
+                       uint32_t total_hot_slots, uint32_t total_ram_slots, uint32_t bounce_slots,
+                       uint64_t exp_slot_bytes, int preload_ram_all, const uint8_t *layer_tiers,
+                       const uint64_t *blob_offsets, const uint64_t *blob_bytes);
+int  ds4_gpu_tier_active(void);
+void ds4_gpu_tier_stats(uint64_t *vram_hits, uint64_t *ram_hits, uint64_t *ssd_hits);
+void ds4_gpu_tier_usage(uint32_t *vram_used, uint32_t *vram_cap, uint32_t *ram_used, uint32_t *ram_cap);
+void ds4_gpu_tier_prefetch(uint32_t layer, const ds4_gpu_tensor *selected, const ds4_gpu_tensor *weights,
+                           uint32_t n_total_expert, uint32_t n_expert_used);
 
 
 #ifdef __cplusplus

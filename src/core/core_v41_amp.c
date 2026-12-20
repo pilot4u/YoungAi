@@ -11,6 +11,7 @@
  * fp4 文件不会报错(长度校验之外), 只会把码字当浮点位型解出一堆垃圾, 挂上去照跑, 出的是"一眼合理"的假账。
  * 解出来一律是 f32 上设备: 省的是磁盘与解码带宽, GEMM 仍走 f32(K≤512 的两发小 GEMM 不是瓶颈)。 */
 #include "core_internal.h"
+#include "core_v41_exit.h"
 #include "../common/ds4_quantfmt.h"
 #include "../common/ds4_float.h"
 #include "../common/ds4_gr_fnv.h"   /* 指纹算法: 引擎核对与解算器落盘共用一份 */
@@ -133,7 +134,8 @@ static struct {
 } g_pc;
 
 static bool pc_same(const char *dir, const char *pt) {
-    return g_pc.valid && !strcmp(g_pc.amp, dir ? dir : "") && !strcmp(g_pc.pt, pt ? pt : "") && g_pc.scale == g_ds4_v41_amp_scale;
+    return g_pc.valid && !strcmp(g_pc.amp, dir ? dir : "") && !strcmp(g_pc.pt, pt ? pt : "") &&
+           g_pc.scale == g_ds4_v41_amp_scale;
 }
 void v41_amp_cache_drop(void) {
     if (!g_pc.valid) return;
@@ -201,6 +203,7 @@ int v41_amp_adopt(ds4_v41_state *st, uint32_t lo, uint32_t hi) {
 
 /* 裸底座: 两张进程级表全卸 + 缓存丢掉。★gr 也要卸★: 以前只卸 rb, 从"挂 ②③"切到"不挂"时上一套的增益覆盖还留在设备上, 裸底座不裸 */
 void v41_plugins_clear_all(void) {
+    v41_exit_clear();
     (void)v41_rb_load(NULL);
     for (uint32_t il = 0; il < DS4_N_LAYER; il++) (void)ds4_gpu_v41_set_gr_override(il, NULL, 0, 0);
     v41_amp_cache_drop();
@@ -217,11 +220,12 @@ static int v41_gr_load(const char *amp_dir, const char *pt_dir) {
     const size_t nel = (size_t)DS4_N_EXPERT * DS4_N_EMBD;
     float *acc = xmalloc(nel * 4);
     int rc = 0;
+    const char *dirs[2] = { amp_dir, pt_dir };
     for (uint32_t il = 0; il < DS4_N_LAYER && rc >= 0; il++) {
         for (size_t t = 0; t < nel; t++) acc[t] = 1.0f;
         int got = 0;
         for (int src = 0; src < 2; src++) {
-            const char *d = src == 0 ? amp_dir : pt_dir;
+            const char *d = dirs[src];
             if (!d || !d[0]) continue;
             const int r = v41_gr_accum_layer(d, il, acc, nel, &mb);
             if (r < 0) { rc = -1; break; }
@@ -338,29 +342,35 @@ bool v41_amp_load(ds4_v41_state *st, const char *dir, const char *pt_dir) {
     if (n_rb < 0) return false;
     const int n_gr = v41_gr_load(dir, pt_dir);
     if (n_gr < 0) return false;
-    /* ★②③ 按秩拼接★(2026-10-01, 09-08 三文件设计的落地): 两个目录同一层各有 amp_Lnn.bin 时
-     *   y += x·B₂·A₂ + x·B₃·A₃ = x·[B₂|B₃]·[A₂;A₃] —— A/B 内存都是 [K][D] 行主序, 拼接 = 两段顺序摆放, 核与应用零改动。
-     * β(--zchain-scale)只缩 ②: 它是反修的步长旋钮, ③ 是另一件事。以前 ③ 目录只认增益表, 低秩候选只能靠"配对目录"
-     * (② 软链 + 候选 amp 当 ② 挂); 门 = 同一候选两种挂法输出逐字节同(fable5 10-01)。 */
+    /* ★②③ 按秩拼接★(2026-10-01): 多目录同层 amp_Lnn.bin 顺序拼接成 [B₂|B₃]·[A₂;A₃], 核与应用零改动。 */
+    const char *ds[2] = { dir, pt_dir };
     for (uint32_t il = 0; il < DS4_N_LAYER; il++) {
-        float *A2 = NULL, *B2 = NULL, *A3 = NULL, *B3 = NULL;
-        const int k2 = amp_read_layer(dir, il, &A2, &B2, g_ds4_v41_amp_scale, &mb, &tyname);
-        const int k3 = k2 < 0 ? 0 : amp_read_layer(pt_dir, il, &A3, &B3, 1.0f, &mb, &tyname);
-        if (k2 < 0 || k3 < 0) { free(A2); free(B2); g_pc.valid = 1; v41_amp_cache_drop(); return false; }   /* 前几层已上传的随缓存放掉 */
-        const uint32_t K = (uint32_t)k2 + (uint32_t)k3, D = DS4_N_EMBD;
+        float *As[2] = { NULL, NULL }, *Bs[2] = { NULL, NULL };
+        int ks[2] = { 0, 0 }; bool bad = false;
+        for (int s = 0; s < 2 && !bad; s++) {
+            ks[s] = amp_read_layer(ds[s], il, &As[s], &Bs[s], s == 0 ? g_ds4_v41_amp_scale : 1.0f, &mb, &tyname);
+            if (ks[s] < 0) bad = true;
+        }
+        const uint32_t K = bad ? 0u : (uint32_t)ks[0] + (uint32_t)ks[1], D = DS4_N_EMBD;
+        if (bad || K > 8192u) {
+            if (!bad) fprintf(stderr, "ds4: L%02u 放大器 ②(%d)+③(%d) 拼接超 8192\n", il, ks[0], ks[1]);
+            for (int s = 0; s < 2; s++) { free(As[s]); free(Bs[s]); }
+            g_pc.valid = 1; v41_amp_cache_drop(); return false;
+        }
         if (!K) continue;
-        if (K > 8192u) { fprintf(stderr, "ds4: L%02u 放大器 ②(K %d)+③(K %d) 拼接超 8192\n", il, k2, k3); free(A2); free(B2); free(A3); free(B3); g_pc.valid = 1; v41_amp_cache_drop(); return false; }
-        const uint64_t nel = (uint64_t)K * D, o3 = (uint64_t)k2 * D * 4u;
+        const uint64_t nel = (uint64_t)K * D;
         bool ok = true;
         g_pc.A[il] = ds4_gpu_tensor_alloc(nel * 4); g_pc.B[il] = ds4_gpu_tensor_alloc(nel * 4);
         if (!g_pc.A[il] || !g_pc.B[il]) ok = false;
-        if (ok && k2 > 0 && (!ds4_gpu_tensor_write(g_pc.A[il], 0, A2, o3) || !ds4_gpu_tensor_write(g_pc.B[il], 0, B2, o3))) ok = false;
-        if (ok && k3 > 0 && (!ds4_gpu_tensor_write(g_pc.A[il], o3, A3, (uint64_t)k3 * D * 4u) ||
-                             !ds4_gpu_tensor_write(g_pc.B[il], o3, B3, (uint64_t)k3 * D * 4u))) ok = false;
-        free(A2); free(B2); free(A3); free(B3);
+        uint64_t off = 0;
+        for (int s = 0; s < 2; s++) {
+            const uint64_t bytes = (uint64_t)ks[s] * D * 4u;
+            if (ok && ks[s] > 0 && (!ds4_gpu_tensor_write(g_pc.A[il], off, As[s], bytes) || !ds4_gpu_tensor_write(g_pc.B[il], off, Bs[s], bytes))) ok = false;
+            off += bytes; free(As[s]); free(Bs[s]);
+        }
         if (!ok) { fprintf(stderr, "ds4: L%02u 放大器上传失败\n", il); g_pc.valid = 1; v41_amp_cache_drop(); return false; }   /* 半装的张量随缓存一起放 */
         g_pc.K[il] = K;
-        const int kr = amp_route_read(dir, il, (uint32_t)k2, (uint32_t)k3, &g_pc.S[il], &mb);
+        const int kr = amp_route_read(dir, il, (uint32_t)ks[0], (uint32_t)ks[1], &g_pc.S[il], &mb);
         if (kr < 0) { g_pc.valid = 1; v41_amp_cache_drop(); return false; }
         g_pc.n_route += (uint32_t)kr;
         if (!n_arm || K < kmin) kmin = K;
@@ -369,8 +379,10 @@ bool v41_amp_load(ds4_v41_state *st, const char *dir, const char *pt_dir) {
     }
     const int n_vq = v41_vqpatch_load(pt_dir);   /* V 步索引补丁(core_v41_vqpatch.c): 先还原上一组再装这一组; 挂不上就停 */
     if (n_vq < 0) { g_pc.valid = 1; v41_amp_cache_drop(); return false; }
-    /* 只有增益覆盖/路由偏置、没有低秩放大器也是合法的一种插件(权重侧反修与后训练的产物都长这样); 只有索引补丁的 ③ 同样合法 */
-    if (!n_arm && n_gr <= 0 && n_rb <= 0 && n_vq <= 0) {
+    const int n_ex = v41_exit_load(pt_dir, &mb);
+    if (n_ex < 0) { g_pc.valid = 1; v41_amp_cache_drop(); return false; }
+    /* 只有增益覆盖/路由偏置、没有低秩放大器也是合法的一种插件(权重侧反修与后训练的产物都长这样); 只有索引补丁/出口补偿的 ③ 同样合法 */
+    if (!n_arm && n_gr <= 0 && n_rb <= 0 && n_vq <= 0 && n_ex <= 0) {
         fprintf(stderr, "ds4: 目录里既没有 amp_Lnn.bin 也没有 gr_Lnn.bin / rb_Lnn.bin(反修 %s / 后训练 %s)\n",
                 dir && dir[0] ? dir : "(无)", pt_dir && pt_dir[0] ? pt_dir : "(无)");
         return false;

@@ -276,6 +276,9 @@ int main(int argc, char **argv) {
     }
 
     server_log(DS4_LOG_DEFAULT, "ds4-server: shutdown requested, draining requests");
+    const long avail = server_mem_available_mb();
+    const bool low_mem = avail >= 0 && avail < 2 * TR_WD_KILL_MB;   /* 5000 MB */
+    alarm(low_mem ? 60 : 10);   /* ★12-02: 低内存停服要给 CK store 留时间(60s); 健康停服仍是 10s 硬限 */
     pthread_mutex_lock(&s.mu);
     s.stopping = true;
     pthread_cond_broadcast(&s.cv);
@@ -291,8 +294,6 @@ int main(int argc, char **argv) {
      * 这里读数可高于 3 GB(实: crash1 3660 / crash2 3799), 用地板线抓得住; 健康停服(>5000)才按 delete 删.
      * 低内存分支不删 conv KB: engine 在 v41_kvreuse_trim/ckpt_save 已把 CK 写盘+放显存; 存 V4 会话时也
      * kv_cache_store_current. V41 无 ds4_session(tokens=NULL), CK 已在盘, 保留即可. */
-    const long avail = server_mem_available_mb();
-    const bool low_mem = avail >= 0 && avail < 2 * TR_WD_KILL_MB;   /* 5000 MB */
     if (cfg.kv_cache_shutdown_delete && s.conv[0] && !low_mem) {
         /* 用户 15:52 纠正: 只删本 agent(s.conv) 归属的 KB, 不是整个模型目录; 别的 agent 的留着.
          * V4.1 CK 盘 trailer 同 conv; V4 会话 kvstore 条目 conv 同. 无 conv = 不知道是谁, 走默认存. */

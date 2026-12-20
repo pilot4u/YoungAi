@@ -79,10 +79,10 @@ bool tr_run_active(const char *dir);           /* 这趟的 train.out 近两分�
 char *tr_slurp(const char *path, size_t *len); /* 整文件读进 malloc 缓冲(NUL 结尾); 没有 NULL */
 
 /* model_proc.c: /proc 扫进程(按程序名认, 不在整条命令行里找子串) */
-typedef struct { bool scanned, ds4, server, dl; } tr_procs;   /* ds4 = 任何 ./ds4 --cuda|--metal; server = ds4-server; dl = hf_install.sh */
+typedef struct { bool scanned, ds4, server, dl, training; } tr_procs;   /* ds4 = 任何 ./ds4 --cuda|--metal; training = ds4 --ptrain; server = ds4-server; dl = hf_install.sh */
 void tr_proc_scan(tr_procs *p);                /* 非 Linux: scanned=false 全 false */
 int tr_proc_kill(const char *prog, int sig);   /* 给名叫 prog 的进程(程序本身或 bash 跑的同名脚本)发信号, 返回个数 */
-bool tr_server_model(char *gguf, size_t gn, char *zch, size_t zn, char *pt, size_t pn);   /* 跑着的 ds4-server 的 -m / --zchain / --posttrain(没有就空串); 返回有没有扫到 */
+bool tr_server_model(char *gguf, size_t gn, char *zch, size_t zn, char *pt, size_t pn);   /* 跑着的 ds4-server 的 -m / --zchain / --posttrain; 返回有没有扫到 */
 bool tr_spawn_download(const char *const args[], char *err, size_t errn);   /* bash hf_install.sh download args…, 日志 ui_logs/hub_*.log */
 bool tr_cancel_download(const char *hub, char *err, size_t errn);            /* 杀 hf_install.sh + 它在 hub 下的 hf download; 半截留着续传 */
 bool tr_ui_log_path(const char *tag, char *out, size_t n);                   /* ui_logs/<tag>_<时间>.log 的路径(逐层建目录) */
@@ -137,7 +137,15 @@ typedef struct {
     void (*status)(char *amp, size_t an, char *pt, size_t pn, int *pending, char *err, size_t en);
 } tr_live_t;
 extern tr_live_t tr_live;
-/* 写 gguf/serve_pick.txt(第 1 行 ①, 第 2 行 ② 或 none, 之后每行一个额外引擎参数; serve_1m_spark.sh pick 同一格式): 下次起模型子进程就按它。n-gram 目录自动带 */
+/* model_plugins.c: ③ 发现、serve_pick.txt 读写与目录校验 */
+const char *tr_rel(const char *p);
+void tr_engram_of(const char *gguf_abs, char *out, size_t n);
+void tr_read_fnv_file(const char *dir_abs, char *out, size_t n);
+void tr_emit_posttrains(ds4_buf *b);
+bool tr_best_bundled_pt(const char *gguf_abs, const char *prefix, const char *want_fnv, char *out_abs, size_t out_n);
+void tr_pick_read_all(char *g, size_t gn, char *z, size_t zn, char *pt, size_t pn);
 bool tr_pick_write(const char *gguf_abs, const char *zch_abs, const char *pt_abs, char *err, size_t errn);
+bool tr_validate_pt_dir(const char *rel_pt, const char *label, const char *want_fnv, bool need_weights,
+                        char *out_abs, size_t out_n, char *err, size_t errn);
 
 #endif

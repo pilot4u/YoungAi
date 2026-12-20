@@ -7,6 +7,8 @@
  * 只有答案位(教师给了分布的那 m 行)有梯度: 末层之后没有注意力, 别的行对答案位没有影响。
  * 多层模式逐层重算并穿过注意力/MoE, 在 core_ptrain_layer.c, 本文件的出口段不变。 */
 #include "core_ptrain.h"
+#include "core_ptrain_split.h"
+#include "core_v41_exit.h"
 #include "../common/ds4_gr_fnv.h"
 #include <sys/stat.h>
 #ifndef DS4_NO_GPU
@@ -99,12 +101,13 @@ bool pt_run_alloc(ds4_engine *e, const pt_cfg *c, pt_run *r) {
     r->st.tsave = &r->save;
     const uint32_t TK = c->topk;
     r->tid = v41_alloc((uint64_t)cap * TK * 4, &ok); r->tp = v41_alloc((uint64_t)cap * TK * 4, &ok);
-    r->trest = v41_alloc((uint64_t)cap * 4, &ok); r->loss = v41_alloc((uint64_t)cap * 4, &ok);
+    r->trest = v41_alloc((uint64_t)cap * 4, &ok); r->loss = v41_alloc((uint64_t)cap * 4, &ok); r->wrow = v41_alloc((uint64_t)cap * 4, &ok);
     r->gxn = v41_alloc((uint64_t)cap * E * 4, &ok); r->gx = v41_alloc((uint64_t)cap * E * 4, &ok);
     r->ghc = v41_alloc((uint64_t)cap * HC * E * 4, &ok); r->gpre = v41_alloc((uint64_t)cap * HC * 4, &ok);
     r->gy = v41_alloc((uint64_t)cap * E * 4, &ok);
     r->T = v41_alloc((uint64_t)cap * K * 4, &ok); r->gT = v41_alloc((uint64_t)cap * K * 4, &ok);
-    r->loss_h = xmalloc((size_t)cap * 4);
+    r->loss_h = xmalloc((size_t)cap * 4); r->wrow_h = xmalloc((size_t)cap * 4);
+    r->dec_ids[0] = r->dec_ids[1] = -1;
     if (!ok) { fprintf(stderr, "ds4: [ptrain] 训练缓冲分配失败(maxlen %u)\n", cap); pt_run_free(r); }
     return ok;
 }
@@ -112,7 +115,7 @@ bool pt_run_alloc(ds4_engine *e, const pt_cfg *c, pt_run *r) {
 void pt_run_free(pt_run *r) {
     pt_pack_free(r);   /* 槽的视图指着批态的缓冲: 先摘槽再放批态 */
     pt_layer_free(r);
-    ds4_gpu_tensor **all[] = { &r->tid, &r->tp, &r->trest, &r->loss, &r->gxn, &r->gx, &r->ghc, &r->gpre, &r->gy, &r->T, &r->gT };
+    ds4_gpu_tensor **all[] = { &r->tid, &r->tp, &r->trest, &r->loss, &r->wrow, &r->gxn, &r->gx, &r->ghc, &r->gpre, &r->gy, &r->T, &r->gT };
     for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) if (*all[i]) { ds4_gpu_tensor_free(*all[i]); *all[i] = NULL; }
     for (uint32_t il = 0; il < DS4_MAX_LAYER; il++) {
         ds4_gpu_tensor **pl[] = { &r->gA[il], &r->gB[il], &r->mA[il], &r->vA[il], &r->mB[il], &r->vB[il], &r->save.moe_in[il], &r->save.hc_in[il], &r->save.pm_in[il] };
@@ -120,20 +123,40 @@ void pt_run_free(pt_run *r) {
     }
     r->st.tsave = NULL;
     v41_state_free(&r->st);   /* 放大器 A/B 与 ampT 在状态里, 由 v41_amp_free 一起放 */
-    free(r->loss_h); r->loss_h = NULL;
+    free(r->loss_h); r->loss_h = NULL; free(r->wrow_h); r->wrow_h = NULL;
 }
 
-/* 损失 = 本题答案位的平均 KL(不带材料的题: 表是 one-hot ⇒ 交叉熵); 梯度再除以批大小 ⇒ 一批 = 各题平均的平均(长答案不压过短答案)。
+/* 损失仍返回未归一的 KL 和；梯度按 loss_norm 选各段等权或本批各 token 等权(core_ptrain_norm.c)。
  * KL 核就地写梯度(读完 logits 就盖掉), 读回损失 = 同步, 之后才能覆盖教师表。 */
 bool pt_loss_rows(const pt_cfg *c, pt_run *r, ds4_gpu_tensor *logits, uint32_t row, const pt_sample *s, uint32_t off, double *loss, uint32_t *ntok, ds4_gpu_tensor **glog) {
     const uint32_t m = s->m - off, V = DS4_N_VOCAB, TK = c->topk;   /* off = 落在前缀里的答案位(没有 logits 行), 表从第 off 位起 */
-    const float scale = 1.0f / ((float)m * (float)c->batch);
+    const float scale = pt_loss_scale(c, r, m);
+    const bool dec_w = c->dec_boost > 1.f && pt_loss_is_training();
+    if (dec_w) {
+        for (uint32_t k = 0; k < m; k++) {
+            const size_t kk = (size_t)off + k;
+            const int32_t y = s->sids[s->sa0 + kk];
+            float w = 1.f;
+            if ((r->dec_ids[0] >= 0 && y == r->dec_ids[0]) || (r->dec_ids[1] >= 0 && y == r->dec_ids[1])) {
+                float py = 0.f, pmax = 0.f;
+                for (uint32_t q = 0; q < TK; q++) {
+                    const float pq = s->top_p[kk * TK + q];
+                    if (pq > pmax) pmax = pq;
+                    if (s->top_id[kk * TK + q] == y) py = pq;
+                }
+                if (py >= 0.5f && py >= pmax - 1e-6f) w = c->dec_boost;
+            }
+            r->wrow_h[k] = w;
+        }
+    }
     *glog = pt_rows(logits, row, m, V);
     bool ok = *glog && ds4_gpu_tensor_write(r->tid, 0, s->top_id + (size_t)off * TK, (uint64_t)m * TK * 4) &&
               ds4_gpu_tensor_write(r->tp, 0, s->top_p + (size_t)off * TK, (uint64_t)m * TK * 4) &&
               ds4_gpu_tensor_write(r->trest, 0, s->top_rest + off, (uint64_t)m * 4) &&
-              ds4_gpu_bwd_kl_topk_tensor(*glog, r->loss, logits, row, m, V, r->tid, r->tp, r->trest, NULL, TK, scale) &&
-              ds4_gpu_tensor_read(r->loss, 0, r->loss_h, (uint64_t)m * 4);
+              (!dec_w || ds4_gpu_tensor_write(r->wrow, 0, r->wrow_h, (uint64_t)m * 4)) &&
+              pt_loss_kl(c, r, *glog, logits, row, m, scale) &&
+              ds4_gpu_tensor_read(r->loss, 0, r->loss_h, (uint64_t)m * 4) &&
+              pt_split_mask(c, r, *glog, off, m);
     if (ok) { double l = 0; for (uint32_t k = 0; k < m; k++) l += r->loss_h[k]; *loss += l; *ntok += m; }
     if (ok && r->tail_on) for (uint32_t k = 0; k < m; k++) { r->tail_n++; r->tail_n1 += r->loss_h[k] > 1.f; r->tail_n2 += r->loss_h[k] > 2.f; }   /* 尾位计数(pt_run.tail_*) */
     r->dec_last = -1.0;
@@ -151,7 +174,7 @@ bool pt_loss_rows(const pt_cfg *c, pt_run *r, ds4_gpu_tensor *logits, uint32_t r
 bool pt_step_sample(ds4_engine *e, const pt_cfg *c, pt_run *r, const pt_sample *s, int grad, double *loss_sum, uint32_t *ntok) {
     ds4_v41_state *st = &r->st;
     const ds4_model *mdl = &e->model;
-    const uint32_t E = DS4_N_EMBD, HC = DS4_N_HC, V = DS4_N_VOCAB, K = r->K, cap = st->cap_tok;
+    const uint32_t E = DS4_N_EMBD, HC = DS4_N_HC, K = r->K, cap = st->cap_tok;
     if (!pt_runnable(r, s)) return true;   /* 教师没给表(续算块超长)/ 超出 ctxlen / 非 one-hot 的长题不进 */
     /* ★前缀形态(10-25, core_ptrain.h pt_cfg.ctxlen)★: sn > cap 的 one-hot 样本, 前 pfx 位只做普通预填(全部层都跑 —— 解码器层的窗口也要前缀键;
      * 不存档、不反传、出口只算末行), 最后 n 位存档 + 反传。pfx 对齐到最大压缩比(pt_pfx_align): 组界不跨前缀/尾窗。
@@ -159,17 +182,11 @@ bool pt_step_sample(ds4_engine *e, const pt_cfg *c, pt_run *r, const pt_sample *
     /* 前缀尽量推到第一个目标前(sa0−1 向下对齐): 尾窗只放要算损失的行; 但尾窗不得超 cap, 所以下界 sn−cap(向上对齐) —— 对话题(sa0 小)走的是下界。
      * 对齐粒度 pt_pfx_align()(最大压缩比): 前缀/尾窗的块界落在组界上, 见 core_ptrain.h */
     /* 第一个要算损失的目标 = sa0 + l0(l0 = 只当上下文的头几位, 分支续写料的学生前缀, pt_sample.l0; 老料 0) */
-    uint32_t pfx = 0, n = s->sn;
-    const uint32_t f0 = s->sa0 + s->l0;
-    if (s->sn > cap) {
-        const uint32_t A = pt_pfx_align(), lo = (s->sn - cap + A - 1u) / A * A, hi = (f0 - 1u) / A * A;
-        pfx = hi > lo ? hi : lo;
-        n = s->sn - pfx;
-    }
+    uint32_t pfx = 0;
+    const uint32_t off = pt_loss_offset(r, s, &pfx), n = s->sn - pfx;
     r->pfx = pfx;
-    const uint32_t a0 = f0 > pfx + 1u ? f0 : pfx + 1u;
-    if (a0 > s->sa0 + s->m - 1u) return true;   /* 答案全落在前缀里(不该发生: one-hot 的 text 行 sa0 = 1; 末位可以是 sids[sn] 那个只当目标的 token) */
-    const uint32_t off = a0 - s->sa0, m = s->m - off, r0 = a0 - 1u - pfx;
+    if (off >= s->m) return true;   /* 没有目标落在本次尾窗里，分母也必须排除它 */
+    const uint32_t m = s->m - off, r0 = s->sa0 + off - 1u - pfx;
     const double q0 = pt_tick(c);
     /* ★按篇接力(pt_run.cont_s)★: 上一道刚好是这道的前缀(整段 [0, pfx) 逐 id 同, 状态里也正好 pfx 个位置)⇒ 不清状态、不预填, 直接接着算尾窗。
      * 同一篇 2.8 万位的轨迹切成 28 段时, 不接力每段都要从 0 重新预填(总量随篇长平方涨), 接力后每个位置只前向一次。 */
@@ -211,7 +228,7 @@ bool pt_step_sample(ds4_engine *e, const pt_cfg *c, pt_run *r, const pt_sample *
         /* 多层: 出口梯度铺回整段(答案位以外的行为 0) → RMSNorm → hc_pre 得末层输出处的 g_hc / g_pre, 再逐层往下 */
         ds4_gpu_tensor *gv = pt_rows(r->gxn, r0, m, E);
         ok = gv && ds4_gpu_tensor_fill_f32(r->gxn, 0.f, (uint64_t)n * E) &&
-             ds4_gpu_bwd_matmul_t_tensor(gv, mdl->map, mdl->size, e->weights.output->type, e->weights.output->abs_offset, E, V, glog, m, 0) &&
+             v41_exit_bwd_proj(mdl, e->weights.output, gv, glog, m) &&
              ds4_gpu_bwd_rms_norm_tensor(r->gx, r->gxn, st->x, mdl->map, mdl->size, e->weights.output_norm->abs_offset, E, n, DS4_RMS_EPS, 0) &&
              ds4_gpu_tensor_fill_f32(r->ghc, 0.f, (uint64_t)n * HC * E) &&
              ds4_gpu_bwd_hc_pre_tensor(r->ghc, r->gpre, r->gx, st->hc, st->pre_mix, E, HC, n);
@@ -225,7 +242,7 @@ bool pt_step_sample(ds4_engine *e, const pt_cfg *c, pt_run *r, const pt_sample *
         ds4_gpu_tensor *pre = pt_rows(st->pre_mix, r0, m, HC), *post = pt_rows(st->post, r0, m, HC), *comb = pt_rows(st->comb, r0, m, (uint64_t)HC * HC);
         ds4_gpu_tensor *y = pt_rows(st->y, r0, m, E), *xin = pt_rows(r->save.moe_in[il], r0, m, E);
         ok = x && hc && hcm && pre && post && comb && y && xin &&
-             ds4_gpu_bwd_matmul_t_tensor(r->gxn, mdl->map, mdl->size, e->weights.output->type, e->weights.output->abs_offset, E, V, glog, m, 0) &&
+             v41_exit_bwd_proj(mdl, e->weights.output, r->gxn, glog, m) &&
              ds4_gpu_bwd_rms_norm_tensor(r->gx, r->gxn, x, mdl->map, mdl->size, e->weights.output_norm->abs_offset, E, m, DS4_RMS_EPS, 0) &&
              ds4_gpu_tensor_fill_f32(r->ghc, 0.f, (uint64_t)m * HC * E) &&
              ds4_gpu_bwd_hc_pre_tensor(r->ghc, r->gpre, r->gx, hc, pre, E, HC, m) &&
@@ -275,6 +292,7 @@ bool pt_save_amp(const pt_cfg *c, pt_run *r, const char *dir) {
         ok = f && fprintf(f, "%016llx %u\n", (unsigned long long)h, n) > 0;
         if (f) fclose(f);
     }
+    if (ok) ok = pt_frozen_vq_save(c, dir);
     if (!ok) fprintf(stderr, "ds4: [ptrain] ③ 落盘失败 %s\n", dir);
     return ok;
 }

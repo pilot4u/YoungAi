@@ -121,7 +121,7 @@ static uint64_t g_v41_state_uid = 0;   /* 状态序号发号器(见 core_v41.h u
 bool v41_state_alloc(ds4_v41_state *st, uint32_t cap, uint32_t ctx, uint32_t logits_rows) {
     memset(st, 0, sizeof *st);
     st->uid = ++g_v41_state_uid;
-    st->cap_tok = cap; st->ctx = ctx; st->idx_owner = -1; st->cand_owner = -1;
+    st->cap_tok = cap; st->ctx = ctx; st->idx_owner = -1; st->cand_owner = -1; st->no_engram = g_ds4_v41_no_engram;
     for (uint32_t i = 0; i < DS4_V41_MAX_ENGRAM; i++) st->eshard[i].fd = -1;
     if (cap == 0 || ctx < cap) { fprintf(stderr, "ds4: V4.1 状态参数错(cap %u ctx %u)\n", cap, ctx); return false; }
     if (ctx > g_ds4_v41.ctx) { fprintf(stderr, "ds4: V4.1 上下文 %u(模型元数据 deepseek4.context_length), 状态要了 %u\n", g_ds4_v41.ctx, ctx); return false; }
@@ -170,7 +170,7 @@ bool v41_state_alloc(ds4_v41_state *st, uint32_t cap, uint32_t ctx, uint32_t log
 /* 批态(core_v41_multi.c): 只有稠密段的行缓冲 + 反修表, 没有 KV、没有注意力侧行缓冲 —— 那些在各请求态里 */
 bool v41_batch_rows_alloc(ds4_v41_state *st, uint32_t cap) {
     memset(st, 0, sizeof *st);
-    st->cap_tok = cap; st->ctx = g_ds4_v41.ctx; st->idx_owner = -1; st->cand_owner = -1;
+    st->cap_tok = cap; st->ctx = g_ds4_v41.ctx; st->idx_owner = -1; st->cand_owner = -1; st->no_engram = g_ds4_v41_no_engram;
     for (uint32_t i = 0; i < DS4_V41_MAX_ENGRAM; i++) st->eshard[i].fd = -1;
     bool ok = true;
     v41_alloc_dense(st, cap, cap, &ok);
@@ -195,7 +195,7 @@ bool v41_state_shrink(ds4_v41_state *st, uint32_t rcap) {
     v41_free_attn(st);
     bool ok = true;
     v41_alloc_attn_cache(st, rcap, &ok);   /* 投影段的行(q/kv/o/low)不再自己持有: 合批时是批态行的视图 */
-    if (g_ds4_v41.n_engram) {   /* 本请求自己的 engram 原始行(取行的上传目标); 解码行/wkv 出口用批态的 */
+    if (g_ds4_v41.n_engram && !st->no_engram) {   /* 本请求自己的 engram 原始行(取行的上传目标); 解码行/wkv 出口用批态的 */
         const ds4_v41_cfg *v = &g_ds4_v41;
         const uint64_t cols = (uint64_t)(v->engram_max_ngram - 1) * v->engram_heads, stride = v->engram_head_dim + v->engram_head_dim / 32u;
         for (uint32_t k = 0; k < v->n_engram; k++) st->eraw[k] = v41_alloc((uint64_t)rcap * cols * stride, &ok);

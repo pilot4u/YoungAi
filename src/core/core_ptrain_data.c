@@ -11,7 +11,6 @@
 #include "core_ptrain.h"
 #include "../common/ds4_json.h"
 #ifndef DS4_NO_GPU
-
 static char *pt_slurp(const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
@@ -22,7 +21,6 @@ static char *pt_slurp(const char *path) {
     return b;
 }
 static void pt_rstrip(char *s) { size_t n = strlen(s); while (n && (s[n - 1] == '\n' || s[n - 1] == '\r' || s[n - 1] == ' ')) s[--n] = 0; }
-
 bool pt_cfg_load(pt_cfg *c, const char *path) {
     memset(c, 0, sizeof *c);
     c->layer_lo = 0; c->layer_hi = DS4_N_LAYER - 1u;   /* 缺省全层(10-01 子集 1 轮: 全层 −32% 对 L21-39 −26%) */
@@ -30,8 +28,9 @@ bool pt_cfg_load(pt_cfg *c, const char *path) {
     /* 多形式扩展缺省开(10-11 用户: 验证过的机制进默认, 不藏在 extra= 里): youngai 24 行 换问法 12 题 挂 ③ 6/12 → 11/12, 泛化留出 2.13 → 1.80; 代价 = 每题一次性改写 ~7 s + 每轮训练量 ×5~7。
      * expand=0 回到只训原料(老路逐位同) */
     c->expand = 4;
-    c->lr = 2e-4f; c->clip = 1.0f; c->init_std = 0.f;
+    c->lr = 2e-4f; c->clip = 1.0f; c->init_std = 0.f; c->dec_boost = 1.0f;
     c->vq_hot = 4; c->vq_knn = 16; c->vq_group = 5; c->vq_bs = 16; c->vq_check = 1; c->vq_frac = 0.005f; c->vq_docs = 4;   /* V 步缺省(见 pt_cfg.vq_*; vq_layers 不给 = 不走 V 步) */
+    c->margin_p1 = 0.5f; c->margin_gap = 1.0f;   /* 边际项缺省(margin=0 关): p1 阈 0.5 = Same 缺口拆账里"教师拿得准"的线; δ 上限 1 nat = 学生 top-1 比对手高 e 倍 */
     char *b = pt_slurp(path);
     if (!b) { fprintf(stderr, "ds4: --ptrain 读不了配置 %s\n", path); return false; }
     for (char *ln = strtok(b, "\n"); ln; ln = strtok(NULL, "\n")) {
@@ -70,11 +69,13 @@ bool pt_cfg_load(pt_cfg *c, const char *path) {
         else if (!strcmp(k, "vq_bs")) c->vq_bs = (uint32_t)atoi(v);
         else if (!strcmp(k, "vq_check")) c->vq_check = (uint32_t)atoi(v);
         else if (!strcmp(k, "vq_tail")) c->vq_tail = (float)atof(v);   /* 尾权阈 τ(ds4_gpu_bwd_kl_tail): 0 关 */
+        else if (!strcmp(k, "margin")) c->margin = (float)atof(v); else if (!strcmp(k, "margin_p1")) c->margin_p1 = (float)atof(v); else if (!strcmp(k, "margin_gap")) c->margin_gap = (float)atof(v);   /* 边际项 λ / p1 阈 / δ 上限(见 pt_cfg.margin): λ 0 关 */
         else if (!strcmp(k, "vq_docs")) c->vq_docs = (uint32_t)atoi(v);
         else if (!strcmp(k, "vq_init")) snprintf(c->vq_init, sizeof c->vq_init, "%s", v);   /* V 步起点补丁目录(见 pt_cfg.vq_init) */
         else if (!strcmp(k, "vq_frac")) c->vq_frac = (float)atof(v);
         else if (!strcmp(k, "data_eval")) c->data_eval = (uint32_t)atoi(v);   /* 1 = 给了 eval= 料也照常五取一留出(V 步两边信赖域要两份留出) */
         else if (!strcmp(k, "batch")) c->batch = (uint32_t)atoi(v);
+        else if (!strcmp(k, "loss_norm")) { if (strcmp(v, "token") && strcmp(v, "sample")) { fprintf(stderr, "ds4: --ptrain loss_norm 只认 token 或 sample\n"); free(b); return false; } c->token_mean = !strcmp(v, "token"); }
         else if (!strcmp(k, "maxlen")) c->maxlen = (uint32_t)atoi(v);
         else if (!strcmp(k, "ctxlen")) c->ctxlen = (uint32_t)atoi(v);   /* 前缀形态的样本上限(见 core_ptrain.h pt_cfg.ctxlen) */
         else if (!strcmp(k, "eval_n")) c->eval_n = (uint32_t)atoi(v);
@@ -87,6 +88,8 @@ bool pt_cfg_load(pt_cfg *c, const char *path) {
         else if (!strcmp(k, "rccheck")) c->rccheck = (uint32_t)atoi(v);
         else if (!strcmp(k, "contcheck")) c->contcheck = (uint32_t)atoi(v);
         else if (!strcmp(k, "diag")) c->diag = (uint32_t)atoi(v);
+        else if (!strcmp(k, "diag_save")) c->diag_save = (uint32_t)atoi(v);
+        else if (!strcmp(k, "diag_radius")) c->diag_radius = (float)atof(v);
         else if (!strcmp(k, "max_steps")) c->max_steps = (uint32_t)atoi(v);
         else if (!strcmp(k, "epoch_tok")) c->epoch_tok = (uint32_t)atoi(v);
         else if (!strcmp(k, "packcheck")) c->packcheck = (uint32_t)atoi(v);
@@ -111,8 +114,8 @@ bool pt_cfg_load(pt_cfg *c, const char *path) {
                 while (*nx == '/' || *nx == ' ') nx++;
             }
         }
-        else if (!strcmp(k, "lr")) c->lr = (float)atof(v);
-        else if (!strcmp(k, "clip")) c->clip = (float)atof(v);
+        else if (!strcmp(k, "lr")) c->lr = (float)atof(v); else if (!strcmp(k, "lr_b")) c->lr_b = (float)atof(v);
+        else if (!strcmp(k, "clip")) c->clip = (float)atof(v); else if (!strcmp(k, "rankprob")) c->rankprob = (float)atof(v); else if (!strcmp(k, "dec_boost")) c->dec_boost = (float)atof(v);
         else if (!strcmp(k, "init_std")) c->init_std = (float)atof(v);
         else { fprintf(stderr, "ds4: --ptrain 不认识的配置项 %s\n", k); free(b); return false; }
     }
@@ -126,7 +129,7 @@ bool pt_cfg_load(pt_cfg *c, const char *path) {
     if (!c->rank || c->topk < 1 || c->topk > 128 || !c->batch || c->maxlen < 16) { fprintf(stderr, "ds4: --ptrain rank/topk(1..128)/batch/maxlen 不合法\n"); return false; }
     if (c->ctxlen && c->ctxlen < c->maxlen) { fprintf(stderr, "ds4: --ptrain ctxlen %u 小于 maxlen %u(ctxlen 是样本上限, 尾窗 = maxlen)\n", c->ctxlen, c->maxlen); return false; }
     if (c->teacher_fp[0] && c->sample_n) { fprintf(stderr, "ds4: --ptrain teacher=fp: 与 sample_n 不能同开: 步 2 的教师是部署态自己当场打分, 两种教师不能混一趟\n"); return false; }
-    return true;
+    return pt_loss_config(c);
 }
 
 /* 块: 同一份材料一块(名字 = 材料的 FNV, 教师前缀只预填一次); 保持料共一块(hold); 不带材料的普通题共一块(sft); 原文段共一块(text) */
@@ -483,7 +486,6 @@ void pt_data_lcp(pt_data *d) {
         d->ch[ci].lcp = lcp;
     }
 }
-
 void pt_data_free(pt_data *d) {
     for (uint32_t i = 0; i < d->nch; i++) { free(d->ch[i].name); free(d->ch[i].text); }
     for (uint32_t i = 0; i < d->ns; i++) {

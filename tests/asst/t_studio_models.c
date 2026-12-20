@@ -2,6 +2,7 @@
  * 稀疏文件(列表只认 ≥ 8 GiB 的 .gguf; 稀疏不占盘)。查: 路径越界 / 软链 / 下次要装的拒删且文件还在; 正常删掉 GGUF 本体、侧车目录留着。
  * 由 t_asst_sbx.c 的 main 调用, 返回失败条数。 */
 #include "../../src/studio/studio_internal.h"
+#include "../../src/common/ds4_gr_fnv.h"
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -23,11 +24,33 @@ static bool sparse(const char *p) {
     return ok;
 }
 static bool exists(const char *p) { struct stat st; return lstat(p, &st) == 0; }
+static void mk_dir_p(const char *p) { char buf[4600]; snprintf(buf, sizeof buf, "%s", p); for (char *s = buf + 1; *s; s++) if (*s == '/') { *s = 0; mkdir(buf, 0700); *s = '/'; } mkdir(buf, 0700); }
+static void write_str(const char *p, const char *s) { FILE *f = fopen(p, "w"); if (f) { fputs(s, f); fclose(f); } }
+
+static char m_amp[1024], m_pt[1024];
+static char l_amp[1024], l_pt[1024];
+static int mock_req(const char *a, const char *p, char *err, size_t en) {
+    (void)err; (void)en;
+    snprintf(m_amp, sizeof m_amp, "%s", a ? a : "");
+    snprintf(m_pt, sizeof m_pt, "%s", p ? p : "");
+    return 0;
+}
+static void mock_status(char *a, size_t an, char *p, size_t pn, int *pend, char *err, size_t en) {
+    snprintf(a, an, "%s", l_amp); snprintf(p, pn, "%s", l_pt);
+    *pend = 0; if (err && en) err[0] = 0;
+}
+static int plug_post(const char *body, ds4_buf *out) {
+    tr_req r; memset(&r, 0, sizeof r);
+    snprintf(r.method, sizeof r.method, "POST"); snprintf(r.path, sizeof r.path, "/api/models/plugins");
+    r.body = body; r.body_len = strlen(body);
+    out->len = 0; if (out->ptr) out->ptr[0] = 0;
+    return tr_models_api(&r, out, 1, 18000);
+}
 
 int studio_models_test(const char *base) {
     char root_save[TR_PATH]; snprintf(root_save, sizeof root_save, "%s", tr_root);
     char d[4200], a[4400], b[4400], sc[4400], ln[4400], pick[4400];
-    snprintf(d, sizeof d, "%s/models-root", base); snprintf(tr_root, sizeof tr_root, "%s", d);
+    snprintf(d, sizeof d, "%s/models-root", base); tr_init(d);
     snprintf(a, sizeof a, "%s/gguf", d); mkdir(d, 0700); mkdir(a, 0700);
     snprintf(a, sizeof a, "%s/gguf/m", d); mkdir(a, 0700);
     snprintf(a, sizeof a, "%s/gguf/m/alpha.gguf", d); snprintf(b, sizeof b, "%s/gguf/m/beta.gguf", d);
@@ -105,9 +128,63 @@ int studio_models_test(const char *base) {
       }
       for (int i = 0; i < 4; i++) { snprintf(p, sizeof p, "%s/gguf/v41judge/%s", d, tf[i]); unlink(p); } }
 
+    /* 插件 ③(--posttrain)发现、serve_pick 读写、/api/models/list 与 /api/models/plugins 校验 */
+    { tr_live_t live_save = tr_live;
+      char p[4600], sc1[4600], sc2[4600], pt_run[4600], pt_ck[4600], err[256] = "";
+      snprintf(sc1, sizeof sc1, "%s/gguf/m/beta-grrb", d); mk_dir_p(sc1);
+      snprintf(p, sizeof p, "%s/gr_L00.bin", sc1); write_str(p, "grtest");
+      snprintf(sc2, sizeof sc2, "%s/gguf/m/beta-grrb2", d); mk_dir_p(sc2);
+      snprintf(p, sizeof p, "%s/gr_L00.bin", sc2); write_str(p, "other");
+      unsigned cnt1 = 0; char fnv1[40];
+      snprintf(fnv1, sizeof fnv1, "%016llx %u\n", (unsigned long long)ds4_gr_dir_fnv(sc1, 64, &cnt1), cnt1);
+
+      snprintf(pt_run, sizeof pt_run, "%s/gguf/v41/posttrain/kd-demo", d); snprintf(pt_ck, sizeof pt_ck, "%s/ckpt_e01", pt_run); mk_dir_p(pt_ck);
+      snprintf(p, sizeof p, "%s/pick.txt", pt_run); write_str(p, "ckpt_e01\n");
+      snprintf(p, sizeof p, "%s/base.fnv", pt_ck); write_str(p, fnv1);
+      snprintf(p, sizeof p, "%s/amp_L00.bin", pt_ck); write_str(p, "x");
+
+      /* serve_pick.txt 往返: 全三项 / 无 */
+      char rg[512], rz[512], rp[512];
+      CHECKM(tr_pick_write(b, sc1, pt_ck, err, sizeof err), "pick_write 3: %s", err);
+      tr_pick_read_all(rg, sizeof rg, rz, sizeof rz, rp, sizeof rp);
+      CHECKM(!strcmp(rg, b) && !strcmp(rz, sc1) && !strcmp(rp, pt_ck), "pick round-trip 3");
+      CHECKM(tr_pick_write(b, NULL, NULL, err, sizeof err), "pick_write bare");
+      tr_pick_read_all(rg, sizeof rg, rz, sizeof rz, rp, sizeof rp);
+      CHECKM(!strcmp(rz, "none") && !rp[0], "pick round-trip bare");
+
+      /* /api/models/list?hub=0 发现与 loaded/pick 输出 */
+      CHECKM(tr_pick_write(b, sc1, pt_ck, err, sizeof err), "pick_write restore");
+      snprintf(l_amp, sizeof l_amp, "%s", sc1); snprintf(l_pt, sizeof l_pt, "%s", pt_ck);
+      tr_live.gguf = "gguf/m/beta.gguf"; tr_live.request = mock_req; tr_live.status = mock_status;
+      { tr_req r; memset(&r, 0, sizeof r); snprintf(r.method, sizeof r.method, "GET");
+        snprintf(r.path, sizeof r.path, "/api/models/list"); snprintf(r.query, sizeof r.query, "hub=0");
+        out.len = 0; const int rc = tr_models_api(&r, &out, 1, 18000);
+        const char *ptp = out.ptr ? strstr(out.ptr, "\"posttrains\":[") : NULL;
+        CHECKM(rc == 200 && ptp && strstr(ptp, "kd-demo/ckpt_e01"),
+               "posttrains listed cleanly: %s", out.ptr ? out.ptr : ""); }
+
+      /* tr_best_bundled_pt: 工作台默认选用匹配的 ③, 跳过指纹不匹配包 */
+      { char fnv1_trim[40];
+        snprintf(fnv1_trim, sizeof fnv1_trim, "%s", fnv1);
+        fnv1_trim[strcspn(fnv1_trim, "\n")] = 0;
+        char pt1214[4600], out_pt[TR_PATH * 2 + 8];
+        snprintf(pt1214, sizeof pt1214, "%s/gguf/m/posttrain-restore-20261215", d); mk_dir_p(pt1214);
+        snprintf(p, sizeof p, "%s/base.fnv", pt1214); write_str(p, fnv1);
+        snprintf(p, sizeof p, "%s/amp_L00.bin", pt1214); write_str(p, "x");
+        CHECKM(tr_best_bundled_pt(b, "posttrain-restore", fnv1_trim, out_pt, sizeof out_pt) &&
+               !strcmp(out_pt, pt1214), "tr_best_bundled_pt finds bundled posttrain-restore: %s", out_pt);
+        CHECKM(!tr_best_bundled_pt(b, "posttrain-restore", "deadbeefdeadbeef 9", out_pt, sizeof out_pt) && !out_pt[0],
+               "tr_best_bundled_pt rejects mismatched fnv"); }
+
+      /* /api/models/plugins 校验 */
+      l_pt[0] = 0;
+      CHECKM(plug_post("{\"zchain\":\"gguf/m/beta-grrb\",\"posttrain\":\"gguf/v41/posttrain/kd-demo/ckpt_e01\"}", &out) == 200, "switch 2 ok: %s", out.ptr);
+      CHECKM(!strcmp(m_amp, sc1) && !strcmp(m_pt, pt_ck), "mock request received both");
+      tr_live = live_save; }
+
     unlink(ln); unlink(b); unlink(pick);
     ds4_buf_free(&out);
-    snprintf(tr_root, sizeof tr_root, "%s", root_save);
+    tr_init(root_save);
     printf("studio models: %d passed, %d failed\n", passes, fails);
     return fails;
 }

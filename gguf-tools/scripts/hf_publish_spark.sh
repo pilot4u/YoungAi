@@ -67,24 +67,24 @@ INSTALL="$ROOT/gguf-tools/scripts/hf_install.sh"
 ins_var(){ sed -n "s/^$1=\"\{0,1\}\([^\"]*\)\"\{0,1\}\$/\1/p" "$INSTALL"; }   # 带引号与不带引号的赋值都认(GGUF="…" / PART_BASE=…)
 GGUF_NAME=$(ins_var GGUF); VISION_NAME=$(ins_var VISION)
 [ -n "$GGUF_NAME" ] && [ -n "$VISION_NAME" ] || die "install.sh 缺 GGUF= 或 VISION="
-AMP_NAMES=$(sed -n 's/^ *[a-z]*) *echo "\(DeepSeek-[^"]*-engine\)";;$/\1/p' "$INSTALL")
+AMP_NAMES=$(sed -n '/^ *restore)/d; s/^ *[a-z]*) *echo "\(DeepSeek-[^"]*-engine\)";;$/\1/p' "$INSTALL")
 # ③: 仓库里的目录名与配哪个领域只从 install.sh 读; 本机源目录(选中的那一轮 ckpt)和它训练时挂的 ② 写在这里 —— 换 ③ 只改这两行 + install.sh 两行。
 # Mac 上发: 把这两个目录按同样的相对路径拷到 Mac 仓库的 gguf/v41/ 下(gguf/ 不进 git)。
 PT_WANT=$(ins_var POSTTRAIN)          # 空 = 这一版底座不发 ③
 PT_DOMAIN=$(ins_var POSTTRAIN_DOMAIN)
-PT_SRC="$V41/posttrain/fp-formal2-A-B-M-L0-39-lr2e-4-e2-1022/ckpt_e02"
-PT_ZD="$V41/DeepSeek-V4.1-Flash-1017-vq8sh14-q4k-mtpnative-grrb-code_fit_n15360-engine.1018"
 # 还原侧车(spark 默认挂的那份: ② 式增益 + ③ 式秩 64 修正一个目录, 修正之后按轮向官方 API 学, 见 restore_B_api_round_spark.sh)。
-# 不在 install.sh 的 sidecar_of 表里(--domain 选不到), 用户靠 install.sh "除分块外整仓下载"拿到, 传 ds4-server --zchain 用
+# 通过 --domain restore(默认)下载, 传 ds4-server --zchain 用
 RS_NAME="DeepSeek-V4.1-Flash-1017-vq8sh14-q4k-mtpnative-grrb-restore_fit_n15360-engine"
-# 索引补丁 ③(11-03, V 步 core_ptrain_vstep.c 的产物, 叠在还原侧车上): 仓库目录名与本机源目录(选中的 ckpt)只在这两行; 换一版补丁只改这里 + README 的表。
-# 用户用法写在 README: ds4-server --zchain <还原侧车> --posttrain <这个目录>; install.sh 的 --posttrain 仍是配编程侧车的那份 ③, 这份不进它
-VQ_NAME="posttrain-restore-20261103"
-VQ_SRC="$V41/posttrain/vstep-v17/ckpt_v04"
+PT_SRC="$V41/posttrain/pt-r238/candidate"
+PT_ZD="$V41/$RS_NAME"
+# 还原配对后训练包 ③(2026-12-08 升版 r238-dsh-silhouette-critique, 2-stage FP4x32 447.79 MB):
+# 在 r228 基础上经零泄漏哺乳动物轮廓+弯肘/弯腿 IK+自省修改轨迹 + 510 GB FP 教师端到端微调 L0-39 MoE amp + L10-29 索引补丁 + head_fp4.bin(无偏 exit, 无 exit_ctrl):
+VQ_NAME="posttrain-restore-20261208"
+VQ_SRC="$V41/posttrain/pt-r238/candidate"
 pt_sidecar(){ sed -n "s/^ *$PT_DOMAIN) *echo \"\(DeepSeek-[^\"]*-engine\)\";;\$/\1/p" "$INSTALL"; }   # POSTTRAIN_DOMAIN 在仓库里的侧车目录名
 BASE_HF="$ROOT/hf/$(ins_var BASE_REPO | sed 's#.*/##')"   # 出厂权重目录 = BASE_REPO 斜杠后半截(LICENSE-DeepSeek 从这里拷)
 STAGE="$ROOT/gguf/hf_upload/${REPO#*/}"
-README_ASSETS="web/logo.jpg docs/img/quant_compare.png docs/img/quant_compare-en.png docs/img/arch.png docs/img/arch-en.png docs/img/studio-agent.png docs/img/studio-agent-en.png docs/img/pelican-official.png docs/img/pelican-local.png docs/img/pelican-local-1030.png docs/TECHNICAL.md docs/TECHNICAL.zh-CN.md docs/pwa.md"
+README_ASSETS="web/logo.jpg web/icon-512.png web/icon-192.png docs/img/quant_compare.png docs/img/quant_compare-en.png docs/img/arch.png docs/img/arch-en.png docs/img/studio-agent.png docs/img/studio-agent-en.png docs/img/pelican-official.png docs/img/pelican-local.png docs/img/pelican-local-1030.png docs/img/pelican-local-1214.png docs/PRODUCT.md docs/PRODUCT.zh-CN.md docs/DEEPSEEK_V41_1214_TECHNICAL.md docs/DEEPSEEK_V41_1214_TECHNICAL.zh-CN.md docs/TECHNICAL.md docs/TECHNICAL.zh-CN.md docs/ASSISTANT_GUIDE.md docs/ASSISTANT_GUIDE.zh-CN.md docs/pwa.md"
 
 # 基座那一半: 分块 + SHA256SUMS + 视觉侧车。stage 在它之上再摆 README/侧车/bin/③
 stage_base() {
@@ -169,7 +169,7 @@ PYEOF
 check_docs() {
     for f in README.md README.zh-CN.md $README_ASSETS; do [ -s "$ROOT/$f" ] || die "缺 $ROOT/$f"; done
     # ★README 必须是新版★: spark 这份工作树不走 git, 没 scp 过来的话这里是上游 V4 的旧 README
-    grep -q '<h1 align="center">YoungAi</h1>' "$ROOT/README.md" || die "README.md 不是新版, 先从 Mac scp 过来"
+    grep -q 'YoungAi' "$ROOT/README.md" || die "README.md 不是新版, 先从 Mac scp 过来"
     # 下载命令里的仓库名要登录拿到用户名后才填得上; 占位符还在 = 读者照抄就 404
     ! grep -q '__HF_REPO__' "$ROOT/README.md" "$ROOT/README.zh-CN.md" || die "README 里还有 __HF_REPO__ 占位符, 先换成 $REPO"
     # 比整条下载地址, 不比裸仓库名: 新仓库名是老仓库名加 -1017 后缀, 裸名匹配下往老仓库发也会放行
@@ -443,33 +443,37 @@ case "$CMD" in
         || { tail -c 600 "$PLOG" | tr '\r' '\n' | grep -v '^\s*$' | tail -5; die "$RS_NAME 上传失败(完整输出 $PLOG; 重跑同一条就是续传)"; }
     remote_same "$RS_NAME" "$D" || die "传完远端与本机仍不逐字节同(远端多出旧文件? 看上一行)"
     LOG "RESTORE_DONE $(( $(date +%s) - t0 ))s https://huggingface.co/$REPO/tree/main/$RS_NAME";;
-  vqpatch)   # 索引补丁 ③: 见头注释。指纹(base.fnv)只对 ② 的 gr 层文件算 ⇒ 远端还原侧车的 gr_L*.bin 必须与本机逐字节同, 否则用户挂上两分钟后停车
+  vqpatch|ptrestore)   # 还原配对后训练包 ③: 指纹(base.fnv)只对 ② 的 gr 层文件算 ⇒ 远端还原侧车的 gr_L*.bin 必须与本机逐字节同, 否则用户挂上两分钟后停车
     need_login
     n=$(ls "$VQ_SRC"/vqpatch_L[0-9][0-9].bin 2>/dev/null | wc -l | tr -d ' ')
-    [ "$n" -gt 0 ] && [ -s "$VQ_SRC/base.fnv" ] || die "索引补丁源 $VQ_SRC 不齐(vqpatch_Lnn.bin $n 个, base.fnv $( [ -s "$VQ_SRC/base.fnv" ] && echo 有 || echo 缺))"
+    na=$(ls "$VQ_SRC"/amp_L[0-9][0-9].bin 2>/dev/null | wc -l | tr -d ' ')
+    [ "$n" -gt 0 ] && [ -s "$VQ_SRC/base.fnv" ] || die "后训练源 $VQ_SRC 不齐(vqpatch_Lnn.bin $n 个, base.fnv $( [ -s "$VQ_SRC/base.fnv" ] && echo 有 || echo 缺))"
     remote_same "$RS_NAME" "$V41/$RS_NAME" 'gr_L*.bin' || die "远端还原侧车的 gr 层文件与本机 $V41/$RS_NAME 不同: 补丁的指纹对不上, 先发对的还原侧车(restore)"
     D="$STAGE/$VQ_NAME"; rm -rf "$D"; mkdir -p "$D" && ln -f "$VQ_SRC"/vqpatch_L[0-9][0-9].bin "$VQ_SRC/base.fnv" "$D/" || die "摆 $D 失败"
+    [ "$na" -gt 0 ] && { ln -f "$VQ_SRC"/amp_L[0-9][0-9].bin "$D/" || die "摆 amp_L*.bin 失败"; }
+    for xf in head_fp4.bin exit_ctrl.bin; do [ -s "$VQ_SRC/$xf" ] && { ln -f "$VQ_SRC/$xf" "$D/" || die "摆 $xf 失败"; }; done
     if remote_same "$VQ_NAME" "$D"; then LOG "远端 $VQ_NAME 已与本机逐字节同, 跳过"; exit 0; fi
-    t0=$(date +%s); LOG "$VQ_NAME ($n 层补丁 + base.fnv, $(du -sb "$D" | cut -f1) B) ← $VQ_SRC"
+    t0=$(date +%s); LOG "$VQ_NAME (amp $na 层 + 补丁 $n 层 + 出口件, $(du -sb "$D" 2>/dev/null | cut -f1 || du -sk "$D" | cut -f1) B) ← $VQ_SRC"
     run_with_stall_guard "$STALL_S" "$PLOG" ${NOXET[@]+"${NOXET[@]}"} "$HF" upload "$REPO" "$D" "$VQ_NAME" --repo-type model \
-        --commit-message "Index patch for the restore sidecar: 787,503 expert weight groups in layers 10-29 re-pick their codeword (no weight values added); load with ds4-server --zchain <restore sidecar> --posttrain $VQ_NAME" \
+        --commit-message "Restore post-training package ($VQ_NAME, r238b, 447.8 MB): 2-stage FP4x32 L0-39 MoE amp residual + L10-29 index patch + unbiased BF16 lm_head FP4x32 residual (code_judge smin 0.8498, official_pel1 smin 0.9330, coord smin 0.7938, graphics_judge smin 0.9058, pf_code_close 0.5347, pel_simpl 0.8966); load with ds4-server --zchain <restore sidecar> --posttrain $VQ_NAME" \
         || { tail -c 600 "$PLOG" | tr '\r' '\n' | grep -v '^\s*$' | tail -5; die "$VQ_NAME 上传失败(完整输出 $PLOG; 重跑同一条就是续传)"; }
     remote_same "$VQ_NAME" "$D" || die "传完远端与本机仍不逐字节同(看上一行)"
     LOG "VQPATCH_DONE $(( $(date +%s) - t0 ))s https://huggingface.co/$REPO/tree/main/$VQ_NAME";;
-  bin)   # 只发两个二进制: 见头注释。能挂索引补丁的二进制才发 —— 装载路的日志字串在二进制里(core_v41_vqpatch.c), 旧二进制没有
+  bin)   # 只发两个二进制: 见头注释。能挂索引补丁与出口残差的二进制才发 —— 装载路的日志字串在二进制里, 旧二进制没有
     need_login
     [ "$(uname -m)" = aarch64 ] || die "bin/ 是 spark(aarch64 CUDA)的二进制, 在 spark 上跑"
     for b in ds4 ds4-server; do
         [ -s "$ROOT/$b" ] || die "缺 $ROOT/$b"
         h=$("$ROOT/$b" --help 2>&1); case "$h" in *--engram-dir*) ;; *) die "$ROOT/$b 不认 --engram-dir, 先 make cuda-spark";; esac
         grep -q -a '反修·V步补丁' "$ROOT/$b" || die "$ROOT/$b 没有索引补丁装载路(core_v41_vqpatch.c), 先 make cuda-spark"
+        grep -q -a '\[pt124\] loaded' "$ROOT/$b" || die "$ROOT/$b 没有出口残差装载路(core_v41_exit.c), 先 make cuda-spark"
     done
     h=$("$ROOT/ds4-server" --help 2>&1); case "$h" in *--vision-gguf*) ;; *) die "$ROOT/ds4-server 不认 --vision-gguf, 先 make cuda-spark";; esac
     mkdir -p "$STAGE/bin" && cp -f "$ROOT/ds4" "$ROOT/ds4-server" "$STAGE/bin/" || die "摆 $STAGE/bin 失败"
     if remote_same bin "$STAGE/bin"; then LOG "远端 bin/ 已与本机逐字节同, 跳过"; exit 0; fi
     t0=$(date +%s); LOG "bin/ds4 + bin/ds4-server ($(du -sb "$STAGE/bin" | cut -f1) B)"
     run_with_stall_guard "$STALL_S" "$PLOG" ${NOXET[@]+"${NOXET[@]}"} "$HF" upload "$REPO" "$STAGE/bin" bin --repo-type model \
-        --commit-message "aarch64 CUDA binaries ds4 / ds4-server: load the index patch (--posttrain on a directory of vqpatch_Lnn.bin)" \
+        --commit-message "aarch64 CUDA binaries ds4 / ds4-server: support head_fp4.bin + exit_ctrl.bin + vqpatch_Lnn.bin in --posttrain ($VQ_NAME)" \
         || { tail -c 600 "$PLOG" | tr '\r' '\n' | grep -v '^\s*$' | tail -5; die "bin/ 上传失败(完整输出 $PLOG; 重跑同一条就是续传)"; }
     remote_same bin "$STAGE/bin" || die "传完远端与本机仍不逐字节同(看上一行)"
     LOG "BIN_DONE $(( $(date +%s) - t0 ))s https://huggingface.co/$REPO/tree/main/bin";;

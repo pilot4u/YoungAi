@@ -104,11 +104,11 @@ CORE_ENGINE_OBJS := $(CORE_ENGINE_SRCS:.c=.o)
 CORE_ENGINE_CPU_OBJS := $(CORE_ENGINE_SRCS:.c=_cpu.o)
 
 # src/common 共享格式库(纯主机 C, 无 GPU 引用 — 全部构建共用一个 .o)
-COMMON_FMT_OBJS := src/common/ds4_quantfmt.o src/common/ds4_json.o src/common/ds4_pretok.o
+COMMON_FMT_OBJS := src/common/ds4_quantfmt.o src/common/ds4_json.o src/common/ds4_pretok.o src/common/ds4_sha256.o
 # 模型模块(src/model/, 总纲 docs/modules.md): 模型子进程起停 + 模型清单/侧车 + 后训练作业与选轮 + /api/train|models 路由; ds4-server 与 ds4-train 共用。
 # 要在 ds4-server 的依赖行之前定义 —— 依赖列表在解析时就展开, 定义在后面 Linux 那条 $^ 就是空的(10-10 实撞)
 MODEL_OBJS := src/model/model_api.o src/model/model_train_runs.o src/model/model_proc.o src/model/model_catalog.o \
-              src/model/model_child.o src/model/model_serve.o src/model/model_train_job.o src/model/model_train_pick.o
+              src/model/model_plugins.o src/model/model_child.o src/model/model_serve.o src/model/model_train_job.o src/model/model_train_pick.o
 # 跟模型说话的 HTTP 客户端: 还靠助理的小 JSON 取值(asst_json.c), 只有 ds4-train 链; 小 JSON 并进 src/common 后并入 MODEL_OBJS
 MODEL_CLIENT_OBJS := src/model/model_llm.o
 # 语音识别(src/model/asr/, 方案稿 docs/assistant_asr.md): 住 ds4-server(要 GPU 原语 ds4_gpu_asr.h); ds4_test 的 --asr 门也链。CPU 变体只会报"要 GPU 构建"。
@@ -149,15 +149,17 @@ AGENT_OBJS = $(AGENT_SRCS:.c=.o)
 AGENT_CPU_OBJS = $(AGENT_SRCS:.c=_cpu.o)
 AGENT_HDRS = src/agent/agent_internal.h src/agent/agent_types.h ds4.h ds4_distributed.h ds4_kvstore.h ds4_web.h linenoise.h
 
-.PHONY: all help clean test linecount cpu cuda cuda-spark cuda-generic cuda-regression e0
+.PHONY: all help clean test linecount cpu cuda cuda-spark cuda-generic cuda-fatbin cuda-regression e0
 
 ifeq ($(UNAME_S),Darwin)
-all: ds4 ds4-server ds4-bench ds4-eval ds4-agent ds4-train ds4-seg modules
+all: ds4 ds4-server ds4-bench ds4-eval ds4-agent ds4-train ds4-seg young modules
 
 help:
 	@echo "DS4 build targets:"
-	@echo "  make              Build Metal ./ds4, ./ds4-server, ./ds4-bench, ./ds4-eval, and ./ds4-agent"
+	@echo "  make              Build Metal ./ds4, ./ds4-server, ./ds4-bench, ./ds4-eval, ./ds4-agent, and ./young"
 	@echo "  make cpu          Build CPU-only ./ds4, ./ds4-server, ./ds4-bench, ./ds4-eval, and ./ds4-agent"
+	@echo "  make young        Build native WebView desktop client"
+	@echo "  make young.exe    Cross-compile Windows WebView2 client"
 	@echo "  make test         Build and run tests"
 	@echo "  make clean        Remove build outputs"
 
@@ -185,7 +187,7 @@ mm-ui: tools/mm_ui.swift
 mm-ocr: tools/mm_ocr.swift
 	swiftc -O tools/mm_ocr.swift -o $@
 
-cpu: $(CLI_CPU_OBJS) $(SERVER_CPU_OBJS) $(ASR_CPU_OBJS) $(BENCH_CPU_OBJS) $(EVAL_CPU_OBJS) $(AGENT_CPU_OBJS) $(WEB_OBJS) $(KV_OBJS) linenoise.o rax.o $(CPU_CORE_OBJS)
+cpu: $(CLI_CPU_OBJS) $(SERVER_CPU_OBJS) $(MODEL_OBJS) $(ASR_CPU_OBJS) $(BENCH_CPU_OBJS) $(EVAL_CPU_OBJS) $(AGENT_CPU_OBJS) $(WEB_OBJS) $(KV_OBJS) linenoise.o rax.o $(CPU_CORE_OBJS)
 	$(CC) $(CFLAGS) -o ds4 $(CLI_CPU_OBJS) linenoise.o $(CPU_CORE_OBJS) $(LDLIBS)
 	$(CC) $(CFLAGS) -o ds4-server $(SERVER_CPU_OBJS) $(KV_OBJS) rax.o $(MODEL_OBJS) $(ASR_CPU_OBJS) $(CPU_CORE_OBJS) $(LDLIBS)
 	$(CC) $(CFLAGS) -o ds4-bench $(BENCH_CPU_OBJS) $(CPU_CORE_OBJS) $(LDLIBS)
@@ -203,6 +205,8 @@ help:
 	@echo "  make cuda-spark          Alias of cuda-generic (kept for scripts; no Spark-specific flags since 2026-10-07)"
 	@echo "  make cuda CUDA_ARCH=sm_N Build CUDA with an explicit nvcc -arch value"
 	@echo "  make cpu                 Build CPU-only ./ds4, ./ds4-server, ./ds4-bench, ./ds4-eval, and ./ds4-agent"
+	@echo "  make young               Build native WebKitGTK desktop client (pure C + dlopen)"
+	@echo "  make young.exe           Cross-compile Windows WebView2 client"
 	@echo "  make test                Build and run tests"
 	@echo "  make clean               Remove build outputs"
 
@@ -210,13 +214,19 @@ help:
 # 编译期是 750, sm_80+ 才有的指令(mma.m16n8k16 / ldmatrix / cp.async)一律编不进去 —— indexer 打分核的 #if >= 800 分支
 # 被整个吃掉, 发出去的是空核(剖面 9.8 µs/发), 静默失效。改 native = 直出 sm_121 SASS。
 cuda-generic:
-	$(MAKE) -B ds4 ds4-server ds4-bench ds4-eval ds4-agent ds4-train ds4-seg CUDA_ARCH=native
+	$(MAKE) -B ds4 ds4-server ds4-bench ds4-eval ds4-agent ds4-train ds4-seg ds4-phone young CUDA_ARCH=native
 
 # 2026-10-07: cuda-spark 不再是独立配方。原来它比 cuda-generic 多带 -DDS4_CUDA_SPARK_HBM_CACHE(启动权重缓存 / 专家收编 /
 # 预算公式)和 -default-stream per-thread, cuda-generic 编出来的二进制放到 GB10 上会退化成"只缓骨架、每次专家读跨 C2C"。
 # 现在统一内存与否由引擎运行时按设备属性判(ds4_gpu_unified_memory_host), per-thread 默认流进了 NVCCFLAGS, 两个目标同义;
 # 保留这个名字只是给 sync_spark.sh 等脚本用。
 cuda-spark: cuda-generic
+
+cuda-fatbin:
+	$(MAKE) -B ds4 ds4-server ds4_test engram-pack-fp4 gen-mini-v41 \
+	    CUDA_ARCH= NATIVE_CPU_FLAG=-march=x86-64-v3 DEBUG_FLAGS= \
+	    NVCC_ARCH_FLAGS="-gencode arch=compute_75,code=sm_75 -gencode arch=compute_80,code=sm_80 -gencode arch=compute_86,code=sm_86 -gencode arch=compute_89,code=sm_89 -gencode arch=compute_90,code=sm_90 -gencode arch=compute_90,code=compute_90" \
+	    NVCCFLAGS="-O3 --use_fast_math -gencode arch=compute_75,code=sm_75 -gencode arch=compute_80,code=sm_80 -gencode arch=compute_86,code=sm_86 -gencode arch=compute_89,code=sm_89 -gencode arch=compute_90,code=sm_90 -gencode arch=compute_90,code=compute_90 -Xcompiler -march=x86-64-v3 -Xcompiler -pthread -I. -default-stream per-thread"
 
 cuda:
 	@if [ -z "$(strip $(CUDA_ARCH))" ]; then \
@@ -241,7 +251,7 @@ ds4-eval: $(EVAL_OBJS) $(CORE_OBJS)
 ds4-agent: $(AGENT_OBJS) $(WEB_OBJS) $(KV_OBJS) linenoise.o $(CORE_OBJS)
 	$(NVCC) $(NVCCFLAGS) -o $@ $^ $(CUDA_LDLIBS)
 
-cpu: $(CLI_CPU_OBJS) $(SERVER_CPU_OBJS) $(ASR_CPU_OBJS) $(BENCH_CPU_OBJS) $(EVAL_CPU_OBJS) $(AGENT_CPU_OBJS) $(WEB_OBJS) $(KV_OBJS) linenoise.o rax.o $(CPU_CORE_OBJS)
+cpu: $(CLI_CPU_OBJS) $(SERVER_CPU_OBJS) $(MODEL_OBJS) $(ASR_CPU_OBJS) $(BENCH_CPU_OBJS) $(EVAL_CPU_OBJS) $(AGENT_CPU_OBJS) $(WEB_OBJS) $(KV_OBJS) linenoise.o rax.o $(CPU_CORE_OBJS)
 	$(CC) $(CFLAGS) -o ds4 $(CLI_CPU_OBJS) linenoise.o $(CPU_CORE_OBJS) $(LDLIBS)
 	$(CC) $(CFLAGS) -o ds4-server $(SERVER_CPU_OBJS) $(KV_OBJS) rax.o $(MODEL_OBJS) $(ASR_CPU_OBJS) $(CPU_CORE_OBJS) $(LDLIBS)
 	$(CC) $(CFLAGS) -o ds4-bench $(BENCH_CPU_OBJS) $(CPU_CORE_OBJS) $(LDLIBS)
@@ -280,9 +290,10 @@ src/model/asr/%.o: src/model/asr/%.c src/model/asr/ds4_asr.h src/model/asr/asr_i
 src/model/asr/%_cpu.o: src/model/asr/%.c src/model/asr/ds4_asr.h src/model/asr/asr_internal.h
 	$(CC) $(CFLAGS) -DDS4_NO_GPU -c -o $@ $<
 src/model/model_llm.o: src/assistant/asst_internal.h
-src/model/model_catalog.o: src/common/ds4_gr_fnv.h
+src/model/model_catalog.o src/model/model_plugins.o: src/common/ds4_gr_fnv.h
 # 登录(studio_auth.o, 只有主进程有): ds4-server 不链它 —— 模型子进程只绑 127.0.0.1, 外面进来的请求都先过主进程的闸
-STUDIO_AUTH_OBJS := src/studio/studio_auth.o src/studio/studio_keys.o src/common/ds4_sha256.o
+# 训练直播页(studio_rl*.o)跟着登录走: 闸要问它哪几条路公开(rl_path), 单测链登录时也得有它
+STUDIO_AUTH_OBJS := src/studio/studio_auth.o src/studio/studio_keys.o src/studio/studio_rl.o src/studio/studio_rl_scan.o src/studio/studio_rl_scan_read.o src/studio/studio_rl_visit.o src/common/ds4_sha256.o
 src/studio/studio_auth.o src/studio/studio_keys.o: src/common/ds4_sha256.h
 # 设置弹窗(云服务器 / frp 穿透 / HTTPS 证书, 只有主进程): 外部命令 ssh curl tar unzip openssl 都是 fork+exec, 不链任何库
 STUDIO_NET_OBJS := src/studio/studio_net.o src/studio/studio_phone.o src/studio/studio_exec.o src/studio/studio_frp.o src/studio/studio_frps.o src/studio/studio_sshtun.o src/studio/studio_tunnel.o src/studio/studio_cert.o
@@ -363,12 +374,12 @@ endif
 # 个人助理(src/assistant/, 方案 docs/assistant.md): 住 ds4-train 主进程; 每次工具调用 fork 子进程先上内核沙盒
 # (Linux = Landlock+seccomp, macOS = Seatbelt; 两个平台文件在对方平台上编成空对象)。纯主机 C, 不链引擎。
 src/studio/studio_main.o src/studio/studio_phone.o: src/assistant/asst_internal.h
-src/assistant/%.o: src/assistant/%.c src/assistant/asst_internal.h src/assistant/asst_verify.h src/common/ds4_json.h src/office/ds4_office.h src/video/ds4_video.h
+src/assistant/%.o: src/assistant/%.c src/assistant/asst_internal.h src/assistant/asst_project.h src/assistant/asst_verify.h src/common/ds4_json.h src/office/ds4_office.h src/video/ds4_video.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 # 工具执行点(注册表 asst_tools.c 每行一个): 子目录要自己的规则, 落到默认规则上能编过但不跟头文件, 改了头不重编
-src/assistant/tools/%.o: src/assistant/tools/%.c src/assistant/tools/tool_image.h src/image/ds4_image.h src/assistant/asst_internal.h src/assistant/asst_verify.h src/common/ds4_json.h src/office/ds4_office.h src/video/ds4_video.h src/tts/ds4_tts.h src/web/web_internal.h
+src/assistant/tools/%.o: src/assistant/tools/%.c src/assistant/tools/tool_image.h src/image/ds4_image.h src/assistant/asst_internal.h src/assistant/asst_project.h src/assistant/asst_verify.h src/common/ds4_json.h src/office/ds4_office.h src/video/ds4_video.h src/tts/ds4_tts.h src/web/web_internal.h
 	$(CC) $(CFLAGS) -c -o $@ $<
-src/sandbox/%.o: src/sandbox/%.c src/assistant/asst_internal.h src/common/ds4_json.h
+src/sandbox/%.o: src/sandbox/%.c src/assistant/asst_internal.h src/assistant/asst_project.h src/common/ds4_json.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 src/skill/%.o: src/skill/%.c src/assistant/asst_internal.h src/common/ds4_json.h
 	$(CC) $(CFLAGS) -c -o $@ $<
@@ -378,8 +389,8 @@ tests/asst/fake/ds4-server: tests/asst/fake_model.c
 asst-e2e: ds4-train tests/asst/fake/ds4-server
 	node tests/asst/e2e_device.mjs
 # 沙盒逃逸单测 + 纯逻辑单测 + 工作台登录单测(不要模型, 秒级; make test 里跑)
-ds4_asst_test: tests/asst/t_asst_sbx.c tests/asst/t_asst_logic.c tests/asst/t_asst_video.c tests/asst/t_studio_auth.c tests/asst/t_studio_net.c tests/asst/t_studio_models.c tests/asst/t_asst_phone.c tests/asst/t_asst_pay.c tests/asst/t_asst_task.c tests/asst/t_asst_push.c tests/asst/t_asst_plan.c tests/asst/t_asst_memory.c tests/asst/t_asst_image.c tests/asst/t_asst_preview.c tests/asst/t_asst_market.c tests/asst/t_asst_lottery.c tests/asst/t_asst_db.c tests/asst/t_asst_verify.c $(ASST_OBJS) $(SANDBOX_OBJS) $(SKILL_OBJS) $(MODEL_CLIENT_OBJS) $(PUSH_OBJS) $(DB_OBJS) $(OFFICE_OBJS) $(IMAGE_OBJS) $(VIDEO_OBJS) $(TTS_LINK) $(WEB_OBJS) $(MODEL_OBJS) $(STUDIO_AUTH_OBJS) $(STUDIO_NET_OBJS) src/common/ds4_json.o
-	$(CC) $(CFLAGS) -o $@ tests/asst/t_asst_sbx.c tests/asst/t_asst_logic.c tests/asst/t_asst_video.c tests/asst/t_studio_auth.c tests/asst/t_studio_net.c tests/asst/t_studio_models.c tests/asst/t_asst_phone.c tests/asst/t_asst_pay.c tests/asst/t_asst_task.c tests/asst/t_asst_push.c tests/asst/t_asst_plan.c tests/asst/t_asst_memory.c tests/asst/t_asst_image.c tests/asst/t_asst_preview.c tests/asst/t_asst_market.c tests/asst/t_asst_lottery.c tests/asst/t_asst_db.c tests/asst/t_asst_verify.c $(ASST_OBJS) $(SANDBOX_OBJS) $(SKILL_OBJS) $(MODEL_CLIENT_OBJS) $(PUSH_OBJS) $(DB_OBJS) $(OFFICE_OBJS) $(IMAGE_OBJS) $(VIDEO_OBJS) $(TTS_LINK) $(WEB_OBJS) $(MODEL_OBJS) $(STUDIO_AUTH_OBJS) $(STUDIO_NET_OBJS) src/common/ds4_json.o $(LDLIBS)
+ds4_asst_test: tests/asst/t_asst_sbx.c tests/asst/t_asst_logic.c tests/asst/t_asst_project.c tests/asst/t_asst_video.c tests/asst/t_studio_auth.c tests/asst/t_studio_net.c tests/asst/t_studio_models.c tests/asst/t_asst_phone.c tests/asst/t_asst_pay.c tests/asst/t_asst_task.c tests/asst/t_asst_push.c tests/asst/t_asst_plan.c tests/asst/t_asst_memory.c tests/asst/t_asst_image.c tests/asst/t_asst_preview.c tests/asst/t_asst_market.c tests/asst/t_asst_lottery.c tests/asst/t_asst_db.c tests/asst/t_asst_verify.c $(ASST_OBJS) $(SANDBOX_OBJS) $(SKILL_OBJS) $(MODEL_CLIENT_OBJS) $(PUSH_OBJS) $(DB_OBJS) $(OFFICE_OBJS) $(IMAGE_OBJS) $(VIDEO_OBJS) $(TTS_LINK) $(WEB_OBJS) $(MODEL_OBJS) $(STUDIO_AUTH_OBJS) $(STUDIO_NET_OBJS) src/common/ds4_json.o
+	$(CC) $(CFLAGS) -o $@ tests/asst/t_asst_sbx.c tests/asst/t_asst_logic.c tests/asst/t_asst_project.c tests/asst/t_asst_video.c tests/asst/t_studio_auth.c tests/asst/t_studio_net.c tests/asst/t_studio_models.c tests/asst/t_asst_phone.c tests/asst/t_asst_pay.c tests/asst/t_asst_task.c tests/asst/t_asst_push.c tests/asst/t_asst_plan.c tests/asst/t_asst_memory.c tests/asst/t_asst_image.c tests/asst/t_asst_preview.c tests/asst/t_asst_market.c tests/asst/t_asst_lottery.c tests/asst/t_asst_db.c tests/asst/t_asst_verify.c $(ASST_OBJS) $(SANDBOX_OBJS) $(SKILL_OBJS) $(MODEL_CLIENT_OBJS) $(PUSH_OBJS) $(DB_OBJS) $(OFFICE_OBJS) $(IMAGE_OBJS) $(VIDEO_OBJS) $(TTS_LINK) $(WEB_OBJS) $(MODEL_OBJS) $(STUDIO_AUTH_OBJS) $(STUDIO_NET_OBJS) src/common/ds4_json.o $(LDLIBS)
 
 
 # Standalone capability modules (self-contained, no engine coupling): z 隐变量
@@ -545,7 +556,7 @@ ds4_unit: tests/unit/test_common.c tests/unit/test_zmod.c tests/unit/t_zfinetune
 	$(CC) $(CFLAGS) -Isrc/common -I. -o $@ tests/unit/test_common.c tests/unit/test_zmod.c tests/unit/t_zfinetune.c tests/unit/t_sha256.c tests/unit/t_pretok.c \
 	    src/common/ds4_sha256.c src/common/ds4_pretok.c src/common/ds4_quantfmt.c src/common/ds4_gguf.c ds4_z.c ds4_zchain.c ds4_zfinetune.c ds4_loss.c $(LDLIBS)
 
-test: ds4_test ds4-eval ds4_unit ds4_asst_test ds4_office_test ds4_image_test ds4_seg_test ds4_video_test ds4_tts_test ds4_push_test linecount
+test: ds4_test ds4-eval ds4_unit ds4_asst_test ds4_office_test ds4_image_test ds4_seg_test ds4_video_test ds4_tts_test ds4_push_test ds4_client_test linecount
 	./ds4_unit
 	./ds4_office_test
 	./ds4_image_test
@@ -555,6 +566,7 @@ test: ds4_test ds4-eval ds4_unit ds4_asst_test ds4_office_test ds4_image_test ds
 	./ds4_tts_test gguf/tts/en-lessac.gguf tests/tts/fixtures en
 	./ds4_asst_test
 	./ds4_push_test
+	./ds4_client_test
 	./ds4-eval --self-test-extractors
 	./ds4_test
 
@@ -570,10 +582,121 @@ linecount:
 	if [ -n "$$viol" ]; then echo "linecount: 以下文件超 500 行(豁免走 .linecount-exempt, 要带理由):"; echo "$$viol"; exit 1; \
 	else echo "linecount: ok (≤500 行, 豁免清单外零超标)"; fi
 clean:
-	rm -f ds4 ds4-server ds4-bench ds4-eval ds4-agent ds4-phone ds4-seg ds4_cpu ds4_native ds4_server_test ds4_test ds4_unit ds4_asst_test ds4_office_test ds4_image_test ds4_seg_test ds4_video_test ds4_push_test tests/video/vidcheck e0-pingpong mm-ui mm-ocr *.o src/assistant/*.o src/assistant/tools/*.o src/sandbox/*.o src/sandbox/phone/*.o src/skill/*.o src/db/*.o src/model/*.o src/studio/*.o src/push/*.o src/office/*.o src/image/*.o src/seg/*.o src/video/*.o src/cli/*.o src/bench/*.o src/kv/*.o src/web/*.o src/eval/*.o src/agent/*.o src/dist/*.o src/server/*.o src/core/*.o src/common/*.o src/metal/*.o tests/server_tests_*.o tests/t_*.o tests/cuda_long_context_smoke tests/cuda_long_context_smoke.o
+	rm -f ds4 ds4.exe ds4-server ds4-server.exe ds4-bench ds4-eval ds4-agent ds4-phone ds4-seg ds4-train ds4-train.exe young young.exe ds4-client ds4-client.exe ds4_cpu ds4_native ds4_server_test ds4_test ds4_unit ds4_asst_test ds4_office_test ds4_image_test ds4_seg_test ds4_video_test ds4_push_test ds4_client_test tests/video/vidcheck e0-pingpong mm-ui mm-ocr *_win.o *.o src/assistant/*_win.o src/assistant/*.o src/assistant/tools/*_win.o src/assistant/tools/*.o src/sandbox/*_win.o src/sandbox/*.o src/sandbox/phone/*.o src/skill/*_win.o src/skill/*.o src/db/*_win.o src/db/*.o src/model/*_win.o src/model/*.o src/studio/*_win.o src/studio/*.o src/client/*.o src/push/*_win.o src/push/*.o src/office/*_win.o src/office/*.o src/image/*_win.o src/image/*.o src/seg/*.o src/video/*_win.o src/video/*.o src/tts/*_win.o src/tts/*.o src/cli/*_win.o src/cli/*.o src/bench/*.o src/kv/*_win.o src/kv/*.o src/web/*_win.o src/web/*.o src/eval/*.o src/agent/*.o src/dist/*_win.o src/dist/*.o src/server/*_win.o src/server/*.o src/core/*_win.o src/core/*.o src/common/*_win.o src/common/*.o src/metal/*.o tests/server_tests_*.o tests/t_*.o tests/cuda_long_context_smoke tests/cuda_long_context_smoke.o
+
+# 跨平台纯 C 内嵌 WebView 工作台客户端 (src/client/)
+DS4_CLIENT_VERSION ?= $(shell git describe --tags --abbrev=0 2>/dev/null || echo v0.5.0)
+CLIENT_VER_FLAG := -DDS4_CLIENT_VERSION=\"$(DS4_CLIENT_VERSION)\"
+CLIENT_COMMON_SRCS := src/client/client_main.c src/client/client_backend.c src/client/client_backend_os.c src/client/client_splash.c src/client/client_update.c src/client/client_update_http.c src/client/client_desktop.c src/client/client_instance.c
+CLIENT_COMMON_OBJS := $(CLIENT_COMMON_SRCS:.c=.o)
+CLIENT_HDRS := src/client/ds4_webview.h src/client/client_internal.h src/client/client_update.h src/common/ds4_json.h src/common/ds4_sha256.h
+src/client/%.o: src/client/%.c $(CLIENT_HDRS)
+	$(CC) $(CFLAGS) $(CLIENT_VER_FLAG) -c -o $@ $<
+ifeq ($(UNAME_S),Darwin)
+src/client/client_wv_mac.o: src/client/client_wv_mac.m $(CLIENT_HDRS)
+	$(CC) $(OBJCFLAGS) -c -o $@ $<
+young: $(CLIENT_COMMON_OBJS) src/client/client_wv_mac.o src/common/ds4_json.o src/common/ds4_sha256.o
+	$(CC) $(CFLAGS) -o $@ $^ -framework Cocoa -framework WebKit -lpthread
+else
+young: $(CLIENT_COMMON_OBJS) src/client/client_wv_linux.o src/common/ds4_json.o src/common/ds4_sha256.o
+	$(CC) $(CFLAGS) -o $@ $^ -ldl -lpthread
+endif
+WIN_CC ?= x86_64-w64-mingw32-gcc
+WIN_WINDRES ?= x86_64-w64-mingw32-windres
+WIN_STATIC_RUNTIME := -static-libgcc -Wl,-Bstatic -lpthread -Wl,-Bdynamic
+WIN_CFLAGS ?= -O2 -Wall -Wextra -std=c99 -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN -DCOBJMACROS -I.
+WIN_LDLIBS ?= -mwindows -lole32 -lshlwapi -lshell32 -ldwmapi -luser32 -lgdi32 -ladvapi32 -lws2_32 -lwinhttp -luuid $(WIN_STATIC_RUNTIME)
+WIN_COMPAT_FLAGS := -O3 -ffast-math -Wall -Wextra -std=c99 -D_WIN32_WINNT=0x0A00 -DWIN32_LEAN_AND_MEAN -DNOMINMAX -Isrc/win32_inc -I. -include src/common/ds4_win32_compat.h
+WIN_SYS_LIBS := -lws2_32 -ladvapi32 -luser32 -lshlwapi -lpsapi -lm $(WIN_STATIC_RUNTIME)
+
+WIN_COMPAT_OBJS := src/common/ds4_win32_compat_win.o src/common/ds4_win32_proc_win.o
+src/common/%_win.o: src/common/%.c src/common/ds4_win32_compat.h
+	$(WIN_CC) $(WIN_COMPAT_FLAGS) -c -o $@ $<
+src/core/%_win.o: src/core/%.c $(wildcard src/core/*.h) ds4.h ds4_internal.h ds4_distributed.h ds4_multimodal.h ds4_spatial.h ds4_css.h ds4_zchain.h
+	$(WIN_CC) $(WIN_COMPAT_FLAGS) -DDS4_NO_GPU -c -o $@ $<
+src/dist/%_win.o: src/dist/%.c src/dist/dist_internal.h src/dist/dist_proto.h src/dist/dist_state.h ds4_distributed.h ds4.h
+	$(WIN_CC) $(WIN_COMPAT_FLAGS) -c -o $@ $<
+src/cli/%_win.o: src/cli/%.c src/cli/cli_internal.h ds4.h ds4_distributed.h linenoise.h
+	$(WIN_CC) $(WIN_COMPAT_FLAGS) -DDS4_NO_GPU -c -o $@ $<
+src/server/%_win.o: src/server/%.c $(SERVER_DEP_HDRS)
+	$(WIN_CC) $(WIN_COMPAT_FLAGS) -DDS4_NO_GPU -c -o $@ $<
+src/kv/%_win.o: src/kv/%.c src/kv/kv_internal.h ds4_kvstore.h ds4.h
+	$(WIN_CC) $(WIN_COMPAT_FLAGS) -c -o $@ $<
+src/model/asr/%_win.o: src/model/asr/%.c src/model/asr/ds4_asr.h src/model/asr/asr_internal.h
+	$(WIN_CC) $(WIN_COMPAT_FLAGS) -DDS4_NO_GPU -c -o $@ $<
+src/model/%_win.o: src/model/%.c src/model/model_internal.h src/common/ds4_json.h
+	$(WIN_CC) $(WIN_COMPAT_FLAGS) -c -o $@ $<
+src/studio/%_win.o: src/studio/%.c src/studio/studio_internal.h src/model/model_internal.h src/common/ds4_json.h
+	$(WIN_CC) $(WIN_COMPAT_FLAGS) -c -o $@ $<
+src/assistant/%_win.o: src/assistant/%.c src/assistant/asst_internal.h src/assistant/asst_project.h src/assistant/asst_verify.h src/common/ds4_json.h src/office/ds4_office.h src/video/ds4_video.h
+	$(WIN_CC) $(WIN_COMPAT_FLAGS) -c -o $@ $<
+src/assistant/tools/%_win.o: src/assistant/tools/%.c src/assistant/tools/tool_image.h src/image/ds4_image.h src/assistant/asst_internal.h src/assistant/asst_project.h src/assistant/asst_verify.h src/common/ds4_json.h src/office/ds4_office.h src/video/ds4_video.h src/tts/ds4_tts.h src/web/web_internal.h
+	$(WIN_CC) $(WIN_COMPAT_FLAGS) -c -o $@ $<
+src/sandbox/%_win.o: src/sandbox/%.c src/assistant/asst_internal.h src/assistant/asst_project.h src/common/ds4_json.h
+	$(WIN_CC) $(WIN_COMPAT_FLAGS) -c -o $@ $<
+src/skill/%_win.o: src/skill/%.c src/assistant/asst_internal.h src/common/ds4_json.h
+	$(WIN_CC) $(WIN_COMPAT_FLAGS) -c -o $@ $<
+src/push/%_win.o: src/push/%.c src/push/ds4_push.h src/common/ds4_sha256.h
+	$(WIN_CC) $(WIN_COMPAT_FLAGS) -c -o $@ $<
+src/db/%_win.o: src/db/%.c src/db/db.h src/db/bson.h src/db/mongo.h src/common/ds4_json.h src/common/ds4_sha256.h
+	$(WIN_CC) $(WIN_COMPAT_FLAGS) -c -o $@ $<
+src/office/%_win.o: src/office/%.c src/office/ds4_office.h src/office/office_internal.h src/office/office_pdf.h src/common/ds4_json.h
+	$(WIN_CC) $(WIN_COMPAT_FLAGS) -c -o $@ $<
+src/image/%_win.o: src/image/%.c src/image/ds4_image.h src/office/ds4_office.h stb_image.h
+	$(WIN_CC) $(WIN_COMPAT_FLAGS) -c -o $@ $<
+src/video/%_win.o: src/video/%.c src/video/ds4_video.h src/video/video_internal.h src/video/video_aac.h src/common/ds4_json.h
+	$(WIN_CC) $(WIN_COMPAT_FLAGS) -c -o $@ $<
+src/tts/%_win.o: src/tts/%.c src/tts/ds4_tts.h src/tts/tts_internal.h src/common/ds4_gguf.h
+	$(WIN_CC) $(WIN_COMPAT_FLAGS) -c -o $@ $<
+src/web/%_win.o: src/web/%.c src/web/web_internal.h ds4_web.h
+	$(WIN_CC) $(WIN_COMPAT_FLAGS) -c -o $@ $<
+%_win.o: %.c
+	$(WIN_CC) $(WIN_COMPAT_FLAGS) -c -o $@ $<
+ds4_corr_win.o: ds4_corr.c ds4_internal.h ds4.h
+	$(WIN_CC) $(WIN_COMPAT_FLAGS) -DDS4_NO_GPU -c -o $@ ds4_corr.c
+
+WIN_COMMON_FMT_OBJS := $(COMMON_FMT_OBJS:.o=_win.o)
+WIN_DIST_OBJS := $(DIST_OBJS:.o=_win.o)
+WIN_MM_OBJS := $(MM_OBJS:.o=_win.o)
+WIN_CORE_OBJS := $(CORE_ENGINE_SRCS:.c=_win.o) $(WIN_COMMON_FMT_OBJS) ds4_corr_win.o ds4_zchain_win.o ds4_zfinetune_win.o ds4_z_win.o ds4_loss_win.o $(WIN_MM_OBJS) $(WIN_DIST_OBJS)
+WIN_MODEL_OBJS := $(MODEL_OBJS:.o=_win.o)
+WIN_KV_OBJS := $(KV_OBJS:.o=_win.o)
+WIN_ASR_OBJS := $(ASR_OBJS:.o=_win.o)
+
+ds4.exe: $(CLI_SRCS:.c=_win.o) linenoise_win.o $(WIN_CORE_OBJS) $(WIN_COMPAT_OBJS)
+	$(WIN_CC) -o $@ $^ $(WIN_SYS_LIBS)
+ds4-server.exe: $(SERVER_SRCS:.c=_win.o) $(WIN_KV_OBJS) rax_win.o $(WIN_MODEL_OBJS) $(WIN_ASR_OBJS) $(WIN_CORE_OBJS) $(WIN_COMPAT_OBJS)
+	$(WIN_CC) -o $@ $^ $(WIN_SYS_LIBS)
+ds4-train.exe: src/studio/studio_main_win.o src/studio/studio_http_win.o src/studio/studio_proxy_win.o $(WIN_MODEL_OBJS) $(STUDIO_AUTH_OBJS:.o=_win.o) $(STUDIO_NET_OBJS:.o=_win.o) $(ASST_OBJS:.o=_win.o) $(SANDBOX_OBJS:.o=_win.o) $(SKILL_OBJS:.o=_win.o) $(MODEL_CLIENT_OBJS:.o=_win.o) $(PUSH_OBJS:.o=_win.o) $(DB_OBJS:.o=_win.o) $(OFFICE_OBJS:.o=_win.o) $(IMAGE_OBJS:.o=_win.o) $(VIDEO_OBJS:.o=_win.o) $(TTS_LINK:.o=_win.o) $(WEB_OBJS:.o=_win.o) src/common/ds4_json_win.o $(WIN_COMPAT_OBJS)
+	$(WIN_CC) -o $@ $^ $(WIN_SYS_LIBS)
+.PHONY: win-all
+win-all: young.exe ds4-train.exe ds4-server.exe ds4.exe
+
+src/client/young_res.o: src/client/young.rc web/young.ico
+	$(WIN_WINDRES) -i src/client/young.rc -o $@
+young.exe: $(CLIENT_COMMON_SRCS) src/client/client_wv_win.c src/client/client_wv_win_com.h src/client/young_res.o $(CLIENT_HDRS) src/common/ds4_json.c src/common/ds4_sha256.c
+	$(WIN_CC) $(WIN_CFLAGS) $(CLIENT_VER_FLAG) -o $@ $(CLIENT_COMMON_SRCS) src/client/client_wv_win.c src/client/young_res.o src/common/ds4_json.c src/common/ds4_sha256.c $(WIN_LDLIBS)
+ds4_client_test: tests/client/t_client.c tests/client/t_client_update.c src/client/client_backend.o src/client/client_backend_os.o src/client/client_splash.o src/client/client_update.o src/client/client_update_http.o src/client/client_desktop.o src/client/client_instance.o src/common/ds4_json.o src/common/ds4_sha256.o
+	$(CC) $(CFLAGS) $(CLIENT_VER_FLAG) -o $@ $^ $(LDLIBS)
 
 # Task 04 / E0: standalone thunderbolt ping-pong latency gate (no core deps, no
 # model). Defined after the default targets so it never becomes the default goal.
 e0: e0-pingpong
 e0-pingpong: tools/e0_pingpong.c
 	$(CC) $(CFLAGS) -o $@ tools/e0_pingpong.c -lm
+
+# Strata 三级分层辅助工具: DSE4 紧凑 FP4 engram 打包器(203 GB → 104.5 GB)与紧凑 V4.1 Mini 对拍模型生成器
+engram-pack-fp4: engram_pack_fp4
+engram_pack_fp4: gguf-tools/quantize/engram_pack_fp4.c src/common/ds4_engram4.h src/common/ds4_quantfmt.o
+	$(CC) $(CFLAGS) -o $@ gguf-tools/quantize/engram_pack_fp4.c src/common/ds4_quantfmt.o $(LDLIBS)
+
+gen-mini-v41: gen_mini_v41_gguf
+gen_mini_v41_gguf: tools/gen_mini_v41_gguf.c vq_fmt.h src/common/ds4_quantfmt.o
+	$(CC) $(CFLAGS) -o $@ tools/gen_mini_v41_gguf.c src/common/ds4_quantfmt.o $(LDLIBS)
+
+# 不加载模型的损失梯度门；与训练器链接同一套 CUDA 对象。
+ds4_cuda.o src/core/core_ptrain_rankprob.o: ds4_gpu_rankprob.h
+tests/cuda_rankprob_selftest.o: tests/cuda_rankprob_selftest.c ds4_gpu_rankprob.h
+	$(CC) $(CFLAGS) -I. -c -o $@ $<
+tests/cuda_rankprob_selftest: tests/cuda_rankprob_selftest.o $(CORE_OBJS)
+	$(NVCC) $(NVCCFLAGS) -o $@ $^ $(CUDA_LDLIBS)

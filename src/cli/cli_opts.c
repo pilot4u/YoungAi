@@ -29,6 +29,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "cli_internal.h"
+#include "src/core/core_tier_plan.h"
 
 int parse_int(const char *s, const char *opt) {
     char *end = NULL;
@@ -153,7 +154,7 @@ cli_config parse_options(int argc, char **argv) {
             .top_p = DS4_DEFAULT_TOP_P,
             .min_p = DS4_DEFAULT_MIN_P,
             .dump_logprobs_top_k = 20,
-            .think_mode = DS4_THINK_NONE,   /* 默认不思考(2026-09-30 用户定, 与服务端同; --think/--think-max 才开), why 见 server_msgs.c request_init */
+            .think_mode = DS4_THINK_HIGH,   /* 默认开启思考(high; --nothink 可关闭) */
         },
     };
 
@@ -193,6 +194,8 @@ cli_config parse_options(int argc, char **argv) {
             exit(2);
         }
         if (dist_parse == DS4_DIST_CLI_MATCHED) continue;
+        if (!strcmp(arg, "--v41-no-engram")) { c.gen.v41_no_engram = 1; ds4_engine_v41_set_no_engram(1); continue; }
+        if (ds4_tier_parse_cli_arg(arg, &i, argc, argv)) continue;
 
         if (!strcmp(arg, "-p") || !strcmp(arg, "--prompt")) {
             if (c.gen.prompt) {
@@ -246,7 +249,11 @@ cli_config parse_options(int argc, char **argv) {
             ds4_set_mem_budget_mb(parse_int(need_arg(&i, argc, argv, arg), arg));
         } else if (!strcmp(arg, "--weight-cache-mb")) {
             /* 设备权重缓存封顶(反修拟合/判决用, 见 ds4_gpu_core.h): 全局 setter(同 --mem-budget-mb), 不进 ds4_engine_opts */
+#ifndef DS4_NO_GPU
             ds4_gpu_set_model_cache_limit_mb((uint64_t)parse_int(need_arg(&i, argc, argv, arg), arg));
+#else
+            (void)parse_int(need_arg(&i, argc, argv, arg), arg);
+#endif
         } else if (!strcmp(arg, "--spec")) {
             c.engine.spec = true;
         } else if (!strcmp(arg, "--draft-gguf")) { c.engine.draft_gguf_path = need_arg(&i, argc, argv, arg);
@@ -361,7 +368,9 @@ cli_config parse_options(int argc, char **argv) {
         } else if (!strcmp(arg, "--no-lanes")) {
             c.gen.no_lanes = 1;
         } else if (!strcmp(arg, "--no-idx-mma")) {   /* indexer 打分退回标量核(张量核 10-20 起默认, 见 cuda_v41_indexer.inc.cu); 全局 setter 同 --weight-cache-mb */
+#ifndef DS4_NO_GPU
             ds4_gpu_v41_set_indexer_mma(0);
+#endif
         } else if (!strcmp(arg, "--decoder-replay")) { ds4_engine_v41_set_replay(atoi(need_arg(&i, argc, argv, arg)));   /* 0 = 整块; 语义见 ds4_v41_api.h */
         } else if (!strcmp(arg, "--score-out")) {
             c.gen.score_out_path = need_arg(&i, argc, argv, arg);
@@ -373,22 +382,13 @@ cli_config parse_options(int argc, char **argv) {
             c.gen.dcap_path = need_arg(&i, argc, argv, arg);
         } else if (!strcmp(arg, "--dspark-capture-prompt")) {
             c.gen.dcap_prompt = parse_int(need_arg(&i, argc, argv, arg), arg);
-        } else if (!strcmp(arg, "--v41-no-engram")) {
-            c.gen.v41_no_engram = 1;
-        } else if (!strcmp(arg, "--v41-chunk")) {
-            c.gen.v41_chunk = atoi(need_arg(&i, argc, argv, arg));
-        } else if (!strcmp(arg, "--decoder-full")) {
-            c.gen.decoder_full = 1;
-        } else if (!strcmp(arg, "--no-dspark")) {
-            c.gen.no_dspark = 1;
-        } else if (!strcmp(arg, "--no-graph")) {
-            c.gen.no_graph = 1;
-        } else if (!strcmp(arg, "--no-vq-group")) {
-            c.gen.no_vq_group = 1;
-        } else if (!strcmp(arg, "--dspark")) {
-            c.gen.dspark = 1;
-        } else if (!strcmp(arg, "--emit-trace")) {
-            c.gen.emit_trace = 1;
+        } else if (!strcmp(arg, "--v41-chunk")) { c.gen.v41_chunk = atoi(need_arg(&i, argc, argv, arg));
+        } else if (!strcmp(arg, "--decoder-full")) { c.gen.decoder_full = 1;
+        } else if (!strcmp(arg, "--no-dspark")) { c.gen.no_dspark = 1;
+        } else if (!strcmp(arg, "--no-graph")) { c.gen.no_graph = 1;
+        } else if (!strcmp(arg, "--no-vq-group")) { c.gen.no_vq_group = 1;
+        } else if (!strcmp(arg, "--dspark")) { c.gen.dspark = 1;
+        } else if (!strcmp(arg, "--emit-trace")) { c.gen.emit_trace = 1;
         } else if (!strcmp(arg, "--dspark-block")) {
             c.gen.dspark_block = parse_int(need_arg(&i, argc, argv, arg), arg);
         } else if (!strcmp(arg, "--dspark-verify")) {

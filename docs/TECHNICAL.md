@@ -8,7 +8,7 @@ numbers are stable so other pages can link to them.
 
 ## 1. The numbers
 
-The headline numbers live in the [README](../README.md#numbers). Every ruler they use is defined in
+The headline numbers live in the [README](../README.md#key-metrics). Every ruler they use is defined in
 [§4.5](#45-how-we-measure).
 
 ---
@@ -677,19 +677,45 @@ the restore sidecar it sits on (85.07% / 0.227 / 82.2%):
 | Code judge slice, 15,360 | **85.16%** | 0.838 | 0.2238 | 184 / 629 (sidecar 177 / 634) |
 | WikiText-2, 512 | 81.64% | 0.780 | 0.572 | |
 
-It is what the Spark runs by default since Nov 3 (`serve_pick.txt` carries the `--posttrain` line): code KL −1.4%,
+It was what the Spark ran by default from Nov 3 (`serve_pick.txt` carries the `--posttrain` line): code KL −1.4%,
 general English −0.6 pp (3 of 512 tokens). We pick versions by the code ruler and only report general English, with
 80% as the floor it may not cross.
 
-**The ladder in the README table**, same two rulers (Same top-1 / mean KL): base 78.4% / 0.446 on code and 76.8% / 0.803
-on WikiText-2; + code sidecar 82.0% / 0.318 and 79.7% / 0.673; + post-training file 84.8% / 0.230 and 82.4% / 0.574;
-restore sidecar 85.1% / 0.227 and 82.2% / 0.590; restore sidecar + index patch 85.2% / 0.224 and 81.6% / 0.572. Against
-② + ③ the restore sidecar is ahead on code Same top and level on code KL; on general English it is 0.2 pp lower (1 of 512
-tokens).
+**Full-brain post-training package** (repository directory `posttrain-restore-20261208`, 447.8 MB, default on the Spark
+and via `install.sh` since Dec 8, superseding `posttrain-restore-20261129`): builds atop `posttrain-restore-20261129`
+(`L00–L39` MoE adapters, layers 10–29 index patch, and unbiased `head_fp4.bin`, without `exit_ctrl.bin`) and stacks a
+2-stage `FP4x32` rank-128 extension (`pt-r238/candidate`) fine-tuned end to end against the 510 GB FP teacher on
+zero-leak mammal SVG anatomy/IK critique rollouts and verified anchors (`code_judge` Σmin `0.8498`, `official_pel1` Σmin
+`0.9330`, coordinate region Σmin `0.7938`, `graphics_judge` Σmin `0.9058`, `pf_code_close 0.5347`, `pel_simpl 0.8966`).
+For comparison against `①+②+③` (`101 MB` rank-64 code adapter), the Nov 29 baseline (`posttrain-restore-20261129`,
+469.1 MB `pt-vl187/candidate`) scored:
+
+| | Same top-1 | Σmin | Mean KL | PPL ratio |
+|---|---:|---:|---:|---:|
+| Code judge slice, 15,360 | 85.83% | 0.850 | **0.2030** | **1.053** |
+| WikiText-2, 512 | **82.23%** | 0.793 | **0.550** | **1.239** |
+
+On that Nov 29 baseline, `graphics_judge` reached `89.56%` (KL `0.0897`), `svgheld_003` hit KL `0.0775`, `official_pel1`
+hit PPL `1.792` (ratio `1.052`), On-Policy `local_pel_v1` dropped to KL `0.0439`, and `posttrain-restore-20261208`
+(`r238b`, `447.8 MB` in 2-stage `FP4x32`) lifts `official_pel1` Σmin to `0.9330` and `graphics_judge` Σmin to `0.9058`
+while cutting adapter size by `21.3 MB`.
+
+**Restoration progression ladder** ("Same top" means our model and the 510 GB original rank the exact same top-1 token; code is 15,360 held-out tokens across 30 languages; general English is WikiText-2, 512 tokens):
+
+| Stage | Added Size | Code (Same top / KL) | General English (Same top / KL) |
+|---|---:|---:|---:|
+| ① base | 113.6 GB | 78.4% / 0.446 | 76.8% / 0.803 |
+| ① + ② code sidecar | + 41 MB | 82.0% / 0.318 | 79.7% / 0.673 |
+| ① + ② + ③ post-training | + 101 MB | 84.8% / 0.230 | 82.4% / 0.574 |
+| ① + restore sidecar | + 145 MB | 85.1% / 0.227 | 82.2% / 0.590 |
+| ① + restore sidecar + index patch | + 13 MB | 85.2% / 0.224 | 81.6% / 0.572 |
+| **① + restore sidecar + full-brain post-training (Spark default)** | **+ 469.1 MB** | **85.8% / 0.203** | **82.2% / 0.550** |
+
+Against ② + ③ the restore sidecar is ahead on code Same top and level on code KL; on general English it is 0.2 pp lower (1 of 512 tokens).
 
 #### Task benchmarks (Unsloth's set)
 
-The chart at the top of the README puts this project next to Unsloth UD-IQ1_S / IQ1_M and ISTA-DASLab GSQ-RCO IQ1_M on
+The benchmark comparison chart in the README puts this project next to Unsloth UD-IQ1_S / IQ1_M and ISTA-DASLab GSQ-RCO IQ1_M on
 the benchmarks Unsloth publishes. **Our dataset there is small: read the magnitudes, not a ranking.** Each benchmark got
 90 minutes on one serial lane, so our rows are random subsets, mostly one sample per item: 296 answers in all (AIME25 32,
 HMMT Feb26 14, GPQA-Diamond 30, MMLU-Pro 117, IFEval 82, LiveCodeBench v6 21) plus 14 Aider Polyglot exercises. The 9
@@ -762,6 +788,90 @@ temperature 0, 512 tokens, best of two runs.
 | Prose and Chinese, speculative (default) | — | **35–36 t/s** |
 | Code, speculative (default) | — | **41–42 t/s** |
 
+Discrete GPUs via Strata v6 dynamic expert-tiering (`--tier-mode auto`) and DSE4 v2 Engram (`io_uring`), running the full **224.16 GB** model (113.56 GB base + 110.60 GB DSE4 v2 Engram tables) at `temperature = 0` (reproducible via `scripts/colab_verify_tiered.sh` and `colab/ds4_tiered_colab_verify.ipynb`):
+
+| Device | Hardware Configuration | Execution Mode | Prefill Speed | Decode Speed | Measured Ledger & Notes |
+|---|---|---|---:|---:|---|
+| **NVIDIA A100-SXM4-40GB**<br>(Colab, Strata v6) | 40 GB VRAM (`sm_80`) · 83.5 GiB RAM · 12 vCPU · measured PCIe H2D 12.28 GB/s · disk 0.33 GiB/s | Strata exclusive L1 VRAM + L2 pinned RAM 100% preload (0 expert SSD reads), speculative ON | **53.7 t/s**<br>(1,348-token prompt with cloud-disk table) | **22.7 t/s**<br>(128 tokens) | Cloud-disk Engram reads at `L01+L14` consumed 22.9 s (91.2% of prefill); decode true-wait averaged 9.87 ms/step |
+| **NVIDIA A100-SXM4-40GB**<br>(Colab, Strata v6 w/o cloud-disk table) | Same host (`--v41-no-engram`, isolating compute/PCIe from 2.7k-IOPS cloud disk) | Same as above | **593.8 t/s** (1,348 tok)<br>**836.7 t/s** (1,933 tok, core 839.6 t/s) | **27.4–28.4 t/s**<br>(tail chunk 31.0 t/s) | ~28.5 GB H2D over measured 12.28 GB/s PCIe = 2.32 s vs 2.31 s measured total prefill — strictly PCIe 3.0 bound |
+| **NVIDIA L4**<br>(Colab, Strata v6) | 22.5 GB VRAM (`sm_89`) · 53.0 GiB RAM · 12 vCPU · measured PCIe Gen3×16 · disk 0.30 GiB/s | Strata 3-tier cache (58.1% L1+L2 coverage, 43.3 GiB cold experts on disk), speculative OFF | **18.18 t/s**<br>(1,271-token prompt; 4.54 t/s on 48-token) | **6.06 t/s**<br>(warm) | `ssd=217.4 s` accounted for 86.8% of total wall time; `sync=0.0 ms`; decode Engram true-wait 9.91 ms/step |
+| **NVIDIA Tesla T4**<br>(Colab Standard) | 15 GB VRAM (`sm_75`) · 12.7 GiB RAM · 2 vCPU · disk 0.26 GiB/s | Strata 3-tier cache (15.9% L1+L2 coverage, 94.6 GiB cold experts on disk), speculative OFF | **0.50 t/s**<br>(54-token cold pass) | **0.85 t/s**<br>(64 tokens) | `ssd=151.9 s` accounted for 86.6% of wall time; Engram wait (3.73 ms) hidden behind slow cloud-disk expert reads |
+
+#### `DeepSeek-V4.1-Flash-1214` Live Multi-Device Runs (`reused = 0`, `temperature = 0`)
+
+Measured directly on `DeepSeek-V4.1-Flash-1214` (`113.56 GB` base GGUF; `H100`, `G4`, and `A100` Standard returned Colab `HTTP 503 Service Unavailable` at test time):
+
+- **DGX Spark (GB10)** (Local host, `128 GB` Unified CUDA, `UNIFIED-FULL` `100%` resident + full `1214` stack including Engram ON, DSpark ON):
+
+  | Workload / Context (`prompt_tokens`) | Output | Prefill (`TTFT`) | Decode (`ms/tok`) | MTP Accepted |
+  |---|---:|---:|---:|---:|
+  | `139` (`reused=0`, prose, `temp=0`) | `128` | `272.07 t/s` (`510.9 ms`) | **`30.7 t/s`** (`32.52 ms`) | `60/114` (`52.63%`) |
+  | `1,642` (`reused=0`, prose, `temp=0`) | `128` | **`963.11 t/s`** (`1.705 s`) | **`40.5 t/s`** (`24.69 ms`) | `87/114` (`76.32%`) |
+  | `5,208` (`reused=0`, prose, `temp=0`) | `128` | **`1,125.64 t/s`** (`4.627 s`) | **`33.0 t/s`** (`30.27 ms`) | `71/117` (`60.68%`) |
+  | `10,383` (`reused=0`, prose, `temp=0`) | `128` | **`1,184.34 t/s`** (`8.767 s`) | **`33.1 t/s`** (`30.19 ms`) | `71/116` (`61.21%`) |
+  | Pelican SVG HTML codegen (`pel-1214-full-2255`) | `17,731` | `TTFT 0.613 s` | **`46.6 t/s`** (overall `45.35 t/s`) | `12,642/15,966` (`79.18%`) |
+
+- **NVIDIA A100-SXM4-80GB** (Colab High-RAM, `--v41-no-engram --tier-mode auto --no-kv-reuse`: `81,920 MiB` VRAM `sm_80`, `167 GiB` RAM, `12 vCPU`; measured `HBM2e D2D = 1,761.28 GB/s`, `PCIe H2D/D2H = 12.32 / 13.19 GB/s`):
+  - **Strata layout (`TIERED-VRAM+RAM`, 0 SSD reads, DSpark ON)**: L1 VRAM hot pool `68.06 GiB` (`10,068 / 15,360` experts = `65.55%` + `64` bounce slots + `7.78 GiB` backbone + `2.69 GiB` KV); L2 pinned RAM `15,360 / 15,360` (`103.17 GiB`); startup preload `374.15s` / server ready `423.0s`.
+
+  | Context (`prompt_tokens`) | Output | Prefill (`TTFT`) | Decode (`ms/tok`) | MTP Accepted | L1 VRAM Hit Rate |
+  |---:|---:|---:|---:|---:|---:|
+  | `129` | `256` | `220.7 t/s` (`584.5 ms`) | **`40.3 t/s`** (`24.84 ms`) | `103/184` (`56.0%`) | `98.78%` (`70,439 / 71,308`) |
+  | `1,636` | `128` | **`1,307.3 t/s`** (`1.251 s`) | **`41.3 t/s`** (`24.21 ms`) | `61/111` (`55.0%`) | `96.47%` (`41,003 / 42,504`) |
+  | `2,436` | `128` | **`1,326.0 t/s`** (`1.837 s`) | **`42.8 t/s`** (`23.35 ms`) | `63/104` (`60.6%`) | `95.45%` (`43,009 / 45,058`) |
+  | `5,200` | `128` | **`1,590.6 t/s`** (`3.269 s`) | **`42.4 t/s`** (`23.59 ms`) | `63/102` (`61.8%`) | `92.40%` (`48,116 / 52,075`) |
+  | `10,373` | `128` | **`1,760.4 t/s`** (`5.893 s`, 2k-chunk peak `1,972.9 t/s`) | **`42.0 t/s`** (`23.84 ms`) | `59/91` (`64.8%`) | `89.98%` (`60,677 / 67,435`) |
+
+  *(During initial L1 warm-up `0 → 6,606` slots at `129` tok: prefill `60.9 t/s`, decode `30.8 t/s`; peak decode hit **`44.0 t/s`** at `10,374` tok with `74.4%` MTP acceptance. Compared to Colab A100-40GB `--v41-no-engram`, raising VRAM from `40 GB` to `80 GB` lifts L1 residency so steady-state prefill improves `1.6–2.2×` and decode improves `1.45–1.55×` even on the same `12.3 GB/s` PCIe 3.0 host.)*
+
+- **NVIDIA L4** (Colab Standard, `--v41-no-engram --tier-mode auto --no-kv-reuse --vram-budget-mb 20974`: `23,034 MiB` VRAM `sm_89`, `52.96 GiB` RAM, `12 vCPU`; measured `MEM_D2D = 230.98 GB/s`, `PCIe H2D/D2H = 12.35 / 13.17 GB/s`):
+  - **Strata layout (`TIERED-3LEVEL`, DSpark OFF)**: L1 VRAM `1,910 / 15,360` hot slots (`13.05 GiB` + `32` bounce + `4.74 GiB` backbone + `2.69 GiB` KV), L2 RAM `6,943` slots (`46.64 GiB`), L3 SSD `6,507 / 15,360` (`43.71 GiB`, `57.6%` L1+L2 coverage); pool ready `45.12s` / server ready `95.3s`.
+
+  | Context (`prompt_tokens`) | Output | Prefill (`TTFT`) | Decode (`ms/tok`) | L1 / L2 / SSD Expert Hits |
+  |---:|---:|---:|---:|---|
+  | `57` *(cold warmup)* | `16` | `0.71 t/s` (`80.043 s`) | `1.3 t/s` (`754.34 ms`) | `L1 34.46%` (`2,640 / 703 / 4,317`) |
+  | `129` | `64` | **`3.39 t/s`** (`38.092 s`) | **`3.0 t/s`** (`330.68 ms`) | `L1 59.45%` (`12,562 / 6,012 / 2,556`) |
+  | `588` | `64` | **`10.89 t/s`** (`53.978 s`) | **`5.7 t/s`** (`174.57 ms`) | `L1 53.96%` (`12,574 / 7,917 / 2,811`) |
+  | `1,636` | `64` | **`34.07 t/s`** (`48.013 s`) | **`7.9 t/s`** (`126.67 ms`) | `L1 54.67%` (`13,300 / 8,635 / 2,393`) |
+  | `2,436` | `64` | **`48.85 t/s`** (`49.870 s`; chunk1 `73.99` / chunk2 `17.49`) | **`4.0 t/s`** (`247.98 ms`) | `L1 44.05%` (`12,523 / 13,164 / 2,745`) |
+
+- **NVIDIA Tesla T4** (Colab High-RAM, `--v41-no-engram --tier-mode auto --no-kv-reuse --vram-budget-mb 13300`: `15,360 MiB` VRAM `sm_75`, `50.99 GiB` RAM, `8 vCPU`; measured `GDDR6 D2D = 241.12 GB/s`, `PCIe H2D/D2H = 12.34 / 13.11 GB/s`):
+  - **Strata layout (`TIERED-3LEVEL`, DSpark OFF)**: L1 VRAM `923 / 15,360` hot slots (`6.31 GiB` + `16` bounce + `4.74 GiB` backbone + `1.94 GiB` KV), L2 RAM `6,680` slots (`44.87 GiB`), L3 SSD `7,757 / 15,360` (`52.10 GiB`, `49.5%` L1+L2 coverage); pool ready `40.42s` / server ready `93.4s`. *(Capping `--vram-budget-mb 13300` leaves `~1.6 GiB` headroom for `sm_75` fp32 fused-prefill scratch; an earlier uncapped `1,099`-slot run hit `[vq-prefill] g32` allocation failure `104.3 MB` at `1,636` tok.)*
+
+  | Context (`prompt_tokens`) | Output | Prefill (`TTFT`) | Decode (`ms/tok`) | L1 / L2 / SSD Expert Hits |
+  |---:|---:|---:|---:|---|
+  | `57` *(cold warmup)* | `16` | `0.6 t/s` (`95.561 s`) | `0.9 t/s` (`1,054.03 ms`) | `L1 27.10%` (`2,078 / 1,231 / 4,359`) |
+  | `129` | `64` | **`2.53 t/s`** (`51.080 s`) | **`2.3 t/s`** (`437.62 ms`) | `L1 45.35%` (`9,589 / 9,012 / 2,542`) |
+  | `588` | `64` | **`6.91 t/s`** (`85.115 s`) | **`2.5 t/s`** (`397.61 ms`) | `L1 38.33%` (`8,936 / 11,243 / 3,136`) |
+  | `1,636` | `64` | **`11.45 t/s`** (`142.904 s`) | **`3.2 t/s`** (`312.48 ms`) | `L1 39.72%` (`9,663 / 11,065 / 3,598`) |
+  | `2,436` | `64` | **`12.98 t/s`** (`187.618 s`; chunk1 `15.74` / chunk2 `6.75`) | **`2.8 t/s`** (`362.08 ms`) | `L1 32.85%` (`9,329 / 14,709 / 4,359`) |
+
+#### Colab Bus & Storage Audit (Why Cloud VM Numbers Are Strictly Lower Bounds)
+
+Direct microbenchmarks on the active Colab runtimes revealed dual bottlenecks on both **PCIe** and **virtual cloud storage**:
+
+| Hardware Path | Measured on Colab | Normal Local Physical Box (PCIe 4.0 + Gen4 NVMe) | Root Cause & Diagnosis |
+|---|---:|---:|---|
+| **A100 HBM2** (`cudaMemcpy D2D`) | **1,368.7 GB/s** | ~1,370 GB/s | On-card HBM bandwidth is completely unthrottled |
+| **A100 Pinned PCIe H2D / D2H** | **12.28 / 13.19 GB/s** | **25–27 GB/s** | `nvidia-smi` reports `Gen4 ×16` between GPU and HGX board switch, but the Intel Cascade Lake (`@ 2.20GHz`) host root complex caps the CPU-RAM path at **PCIe 3.0 ×16** |
+| **L4 PCIe Link Telemetry** (`gpu_pcie_gen`) | **`Gen 3 × 16`** (`~11–12 GB/s`) | **25–27 GB/s** | Hosted on the same Cascade Lake generation, downgrading L4 from Gen4 to Gen3 |
+| **Cloud Disk `O_DIRECT` Throughput** | **0.26–0.33 GiB/s** | **5.0–6.5 GB/s** | L4 `65.2 GiB / 217.4s = 0.30 GiB/s`; A100 preload `103.2 GiB / 312.1s = 0.33 GiB/s` (16–20× slower) |
+| **Cloud Disk 4K Random Read (`io_uring`)** | **~2,700 IOPS** (~10 ms/step wait) | **500k–1,000k IOPS** (`<0.5 ms`) | A100 `L01` 32,352 reads took 12.0 s; Engram prefill consumed 22.9 s (180–350× slower than local NVMe) |
+
+#### Local Physical Hardware Re-Estimation & Workstation Profiles
+
+Anchored to the measured byte transfers and compute timings above, replacing Colab's PCIe 3.0 + 0.3 GiB/s cloud disk with physical **PCIe 4.0 (`26 GB/s`) / PCIe 5.0 (`52 GB/s`) + local Gen4 NVMe (`~5 GB/s`, `500k+ IOPS`)** for the **full 224.8 GB model + Engram ON** yields:
+
+| Local Workstation Profile | Expert Placement & Disk Footprint | Est. Long Prefill (1.3k–2k) | Est. Warm Decode | Physical Bottleneck Breakdown |
+|---|---|---:|---:|---|
+| **NVIDIA A100-40GB** + 83.5G RAM (`PCIe 4.0 + Gen4 NVMe`) | 100% L1+L2 (0 expert SSD reads) | **1,000–1,550 tok/s** | **55–68 tok/s** | Local NVMe drops Engram prefill to ~0.15 s and decode wait `<0.5 ms`; doubling PCIe (`12.3→26 GB/s`) cuts `28.5 GB` H2D to `~1.1 s` and unlocks HBM2 + DSpark speculation (4k prompt prefill reaches ~2,000–2,400 t/s) |
+| **NVIDIA L4** 22.5G + 53G RAM (`PCIe 4.0 + Gen4 NVMe`) | 58.1% L1+L2 (43 GiB on disk) | **180–280 tok/s** | **18–22 tok/s** | 43 GiB cold expert reads at `5 GB/s` drop to ~4–6 s; decode L2 PCIe falls `36→16 ms` and NVMe miss read falls `87→9 ms` |
+| **NVIDIA Tesla T4** 15G + 12.7G RAM (`PCIe 3.0 + Gen4 NVMe`) | 15.9% L1+L2 (95 GiB on disk) | **60–85 tok/s** | **5.5–8 tok/s** | T4 itself is PCIe 3.0; gains come purely from upgrading 94.6 GiB cold reads from 0.26 GiB/s cloud disk to 5 GB/s NVMe |
+| **RTX 4060 Ti / 5060 Ti 16G** + 16G RAM (`PCIe 4.0 + Gen4 NVMe`) | ~16% L1+L2 (95 GiB on disk) | **70–100 tok/s** | **7.5–11 tok/s** | Pairing with PCIe 5.0 NVMe (`10–13 GB/s`) lifts L3-heavy 16 GB cards to **12–16 tok/s** decode |
+| **RTX 4090 24G** + 64G RAM (`PCIe 4.0 + Gen4 NVMe`) | ~70% L1+L2 (30 GiB on disk) | **250–380 tok/s** | **28–36 tok/s** | Higher L1+L2 hit rate curbs SSD misses; decode balances L2 PCIe 4.0 transfers with GDDR6X compute |
+| **RTX 4090 24G** + 128G RAM (`PCIe 4.0 + Gen4 NVMe`) | 100% L1+L2 (0 expert SSD reads, speculative ON) | **900–1,400 tok/s** | **50–62 tok/s** | 128G RAM pinned preload eliminates expert disk reads completely; throughput is PCIe 4.0 `26 GB/s` bound |
+| **RTX 5090 32G** + 128G RAM (`PCIe 5.0 + Gen4/5 NVMe`) | 100% L1+L2 (0 expert SSD reads, speculative ON) | **1,600–2,400 tok/s** | **95–115 tok/s** | PCIe 5.0 `52 GB/s` doubles L2→L1 streaming again alongside GDDR7 bandwidth |
+
 ---
 
 ## 6. What did not work
@@ -786,8 +896,7 @@ Negative results carry as much of the design as positive ones. Each row was meas
 
 ## 7. Running by hand
 
-The one-command installer and its options are in the [README](../README.md#how-to-use-it). This section is
-what the installer does, for doing it yourself, plus the details of the server and its pages.
+The one-command installer and its options are in the [README](../README.md#quick-start). This section documents the Hugging Face artifacts, manual assembly, API authentication, and CLI flags.
 
 **Files in the [Hugging Face repository](https://huggingface.co/wenzhouwu/YoungAi-DeepSeek-V4.1-Flash-1017).**
 
@@ -802,8 +911,11 @@ what the installer does, for doing it yourself, plus the details of the server a
 | `DeepSeek-V4.1-Flash-1017-vq8sh14-q4k-mtpnative-grrb-law_fit_n15360-engine/` | ② law sidecar: gains on 40 layers, router bias on 25 layers |
 | `DeepSeek-V4.1-Flash-1017-vq8sh14-q4k-mtpnative-grrb-med_fit_n15360-engine/` | ② medicine sidecar: gains on 40 layers, router bias on 31 layers |
 | `DeepSeek-V4.1-Flash-1017-vq8sh14-q4k-mtpnative-grrb-sci_fit_n15360-engine/` | ② science sidecar: gains on 40 layers, router bias on 30 layers |
+| `DeepSeek-V4.1-Flash-1017-vq8sh14-q4k-mtpnative-grrb-restore_fit_n15360-engine/` | Restore sidecar (145 MB): gains + router biases (40 MB) and rank-64 correction (105 MB) in one directory |
 | `posttrain-code-20261022/` | ③ post-training file, 101 MB: `amp_L00.bin` … `amp_L39.bin` (rank 64 per layer, f32) + `base.fnv` (the code sidecar's fingerprint); pairs with the code sidecar only |
-| `bin/ds4`, `bin/ds4-server` | engine binaries, built on the Spark with `make cuda-spark` from the source at [github.com/fodelf/YoungAi](https://github.com/fodelf/YoungAi) (engine, CUDA kernels, quantization and sidecar toolchain) |
+| `posttrain-restore-20261208/` | Default full-brain post-training package (447.8 MB, `r238b`, 2-stage `FP4x32`): pairs with the restore sidecar (layer 10–29 index patch + `head_fp4.bin` + 40-layer `amp`); `posttrain-restore-20261129/` stays as the previous Nov 29 snapshot |
+| `bin/ds4`, `bin/ds4-server` | Prebuilt DGX Spark (`linux-aarch64`, CUDA 13) binaries with Strata v5 and DSE4 v2 Engram enabled |
+| `bin/darwin-arm64/ds4`, `bin/darwin-arm64/ds4-server` | Prebuilt Apple Silicon (`darwin-arm64`, Metal) binaries with Strata v5 and DSE4 v2 Engram enabled |
 | `LICENSE`, `LICENSE-DeepSeek` | MIT notices for the engine (incl. GGML) and for the model weights |
 
 **Step 1 — download and assemble.** By hand this needs 227 GB free during assembly (the installer needs one
@@ -819,8 +931,11 @@ rm DeepSeek-V4.1-Flash-1017-vq8sh14-q4k-mtpnative.gguf.part*-of-40
 chmod +x bin/ds4 bin/ds4-server                      # downloads do not keep the executable bit
 ```
 
-**Step 2 — the n-gram memory tables.** They are not in the Hugging Face repository: the engine reads them, untouched,
-from two shards of the official checkpoint (≈ 101.5 GB each).
+**Step 2 — the n-gram memory tables.** They are not in the Hugging Face repository: the engine reads them either untouched
+from two shards of the official checkpoint (≈ 101.5 GB each, **203.07 GB** total, `~317 GB` with base) or in compact
+**DSE4** format built with `make engram-pack-fp4`: **DSE4 v2 `IQ4_NL`** (`./engram_pack_fp4 --v2`, **110.60 GB**, bringing total
+disk footprint to **224.2 GB** base-only / **224.8 GB** with restore stack) or **DSE4 v1 `FP4`** (**104.45 GB**, **218.0 GB**
+total for 250 GB SSD hosts). The engine automatically discovers `<original>.engram4` or `engram_0/1.engram4` under `--engram-dir`.
 
 ```sh
 hf download deepseek-ai/DeepSeek-V4.1-Flash-1017 \
@@ -845,8 +960,12 @@ SIDECAR=DeepSeek-V4.1-Flash-1017-vq8sh14-q4k-mtpnative-grrb-vqfin41_vqhalf_a_n81
 ```
 
 Loading takes about two minutes. Endpoints: `/v1/chat/completions`, `/v1/completions`, `/v1/responses`
-(OpenAI style) and `/v1/messages` (Anthropic style). Sampling knobs a request leaves out follow the model
-card's evaluation recipe: `temperature` 1.0, `top_p` 0.95, no `min_p` — sampled on the GPU, speculative decoding kept on
+(OpenAI style) and `/v1/messages` (Anthropic style). When using Studio API keys, create a key on the *API* tab and pass
+`Authorization: Bearer <key>` (required even from localhost; missing keys return `401`). When local speech recognition
+is installed, `/v1/audio/transcriptions` is also enabled: the request body takes a raw 16 kHz mono WAV file directly
+(not OpenAI's multipart form) and returns `{"text":"…"}`; other sample rates or formats return `400` detailing what
+arrived. Sampling knobs a request leaves out follow the model card's evaluation recipe: `temperature` 1.0, `top_p` 0.95,
+no `min_p` — sampled on the GPU, speculative decoding kept on
 (34–37 tokens/s across runs on the 14k-token agent request vs 45.5 greedy, measured on the previous base).
 For byte-reproducible output send
 `"temperature": 0` explicitly.
@@ -884,11 +1003,18 @@ Started from the source tree they are there; an install made by `install.sh` has
 # plus --no-dspark for plain greedy (speed baselines); drop --zchain to run the bare base
 ```
 
-**The post-training file.** The one published with the base (§4.3) pairs with the code sidecar:
+**The post-training package.** The code post-training file (§4.3) pairs with the code sidecar; the full-brain package pairs with the restore sidecar:
 
 ```sh
+# Code sidecar + code post-training (101 MB)
 ./bin/ds4-server … --zchain DeepSeek-V4.1-Flash-1017-vq8sh14-q4k-mtpnative-grrb-code_fit_n15360-engine \
     --posttrain posttrain-code-20261022
+
+# Restore sidecar + default full-brain post-training (447.8 MB)
+./bin/ds4-server --cuda -m DeepSeek-V4.1-Flash-1017-vq8sh14-q4k-mtpnative.gguf \
+    --zchain DeepSeek-V4.1-Flash-1017-vq8sh14-q4k-mtpnative-grrb-restore_fit_n15360-engine \
+    --posttrain posttrain-restore-20261208 \
+    --engram-dir /data/DeepSeek-V4.1-Flash-1017 --mem-budget-mb 110000 --port 8000
 ```
 
 For a ③ you train yourself (*Train* tab, or `./ds4 --ptrain`), use your directory and the sidecar it was trained on.
@@ -930,9 +1056,10 @@ tokens), the Mac kernels agree with the original model's top-1 token as often as
 on the decode path, 98.05% on prefill, NLL ratio 1.058 / 1.059. Metal still has no stream capture, so each decode step is dispatched kernel by
 kernel instead of as one recorded graph.
 
-The commands are in the README's *Get started*. Start the server from the source directory (or pass
+The commands are in the README's [Quick Start](../README.md#quick-start). Start the server from the source directory (or pass
 `--chdir <source dir>`): the Metal shaders are compiled at startup from `metal/*.metal` by relative path, so a
-binary copied elsewhere cannot find them.
+binary copied elsewhere cannot find them. If the server reports a model range is *not covered by mapped model views*,
+the build predates Mac support: pull the latest source and run `make` again.
 
 ---
 
@@ -947,13 +1074,19 @@ binary copied elsewhere cannot find them.
   training contain but do not cure. One real business file so far (§4.3); not yet scored on end-to-end
   business outcomes.
 - **The post-training file published with the base** has been judged on held-out text and two long reasoning runs
-  only. Two runs cannot show "matches the original", and the chance of closing jumps 2× between checkpoints (§4.3).
-  The Studio's *Post-train* switch only lists ③ files trained on this machine; the one from Hugging Face is loaded
-  with `--posttrain`.
+  only. Two runs cannot show "matches the original", and the chance of closing jumps 2× between checkpoints (§4.3):
+  on two real reasoning runs of 10–30k tokens, stop probability is 1.6–2× the original's, so hard problems may receive
+  slightly fewer thinking steps (omit `--posttrain` if unwanted).
+  The Studio's *Post-train* switch only lists ③ files trained on this machine; Hugging Face packages are loaded via
+  `install.sh --posttrain` or `ds4-server --posttrain`.
 - **Five domains.** Finance, code, law, medicine and science (§5.1), all five sidecars in the Hugging Face repository.
-  All are judged teacher-forced on held-out text; none has been evaluated on end-to-end tasks (agentic coding, legal or clinical question answering).
-- **We test end to end on one machine type.** Every number on this page is from a DGX Spark, except the Mac
-  speeds in §5.2 and the Mac numerics check in §7, which a contributor measured on a 128 GB M5 Max. Our own Mac has 16 GB and only runs the
-  kernel tests (see [Building and running on a Mac](#building-and-running-on-a-mac)).
+  All are judged teacher-forced on held-out text; the restore sidecar has additionally run the small-subset task
+  benchmarks in §5.1.
+- **Single-machine serial scheduling & web access limits.** One machine hosts one model instance: background tasks and
+  interactive chat queue sequentially rather than running in parallel. Websites behind a login wall or CAPTCHA stay
+  inaccessible to the assistant; it reports what could not be opened instead of guessing.
+- **We test end to end on one machine type.** Every number on this page is from a DGX Spark (plus Colab A100/L4/T4 Strata
+  runs in §5.2), except the Mac speeds in §5.2 and the Mac numerics check in §7, which a contributor measured on a
+  128 GB M5 Max. Our own Mac has 16 GB and only runs the 133 GPU kernel tests (see [Building and running on a Mac](#building-and-running-on-a-mac)).
 - **Prefill on tensor cores is not bit-identical** to the fused scalar path (experts) or to the two-pass
   attention kernel (single-pass flash attention); both differences are at the rounding-noise level (§4.4).

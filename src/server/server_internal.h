@@ -407,6 +407,7 @@ void generate_job(server *s, job *j);
 /* worker 开工时落这条 job 的会话归属: s->conv/s->kv.conv/引擎 CK 盘 conv; 单请求与并发路都先调(2026-11-23) */
 void server_job_conv_bind(server *s, job *j);
 bool enqueue(server *s, job *j);
+bool server_gpu_fatal_stop(void);
 void *worker_main(void *arg);
 void append_model_json_values(buf *b, const char *id, const char *name, int ctx, int default_tokens);
 void *client_main(void *arg);

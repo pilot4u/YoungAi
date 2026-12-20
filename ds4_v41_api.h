@@ -182,6 +182,8 @@ typedef struct { const int *ids; uint32_t len; uint32_t max_tok; ds4_decode_samp
 typedef void (*ds4_v41_gen_done_fn)(void *ud, uint32_t job, const char *text, size_t len, const int *tok, int eos, uint32_t ntok);
 bool ds4_v41_gen_run(ds4_engine *e, const ds4_v41_gen_job *jobs, uint32_t n, uint32_t bcap, int refill, ds4_v41_gen_done_fn done, void *ud);
 void ds4_engine_v41_set_lanes(int on);              /* --no-lanes: 合批的缓存段不按路分流(默认分; 只作 A/B, 输出逐字节同) */
+void ds4_engine_v41_set_no_engram(int on);          /* --v41-no-engram: 全局跳过 engram 层(生成/服务/打分同口径, 250G 盘预算免装 203G 表) */
+int  ds4_engine_v41_no_engram(void);
 uint64_t ds4_v41_req_prefill_bytes(int n_prompt);   /* 预填期设备峰值字节(行缓冲 + KV + 索引草稿), 服务端准入用 */
 uint64_t ds4_v41_req_resident_bytes(void);          /* 预填完收缩后的常驻字节(KV 按模型上下文) */
 

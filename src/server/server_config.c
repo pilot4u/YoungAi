@@ -1,6 +1,7 @@
 /* server_config.c — 机械拆分自 ds4_server.c (12787-13152 行): 命令行解析与 usage。 */
 
 #include "server_internal.h"
+#include "src/core/core_tier_plan.h"
 /* ★客户端不给上限 = 不设上限, 界就是 ctx − 提示★(2026-09-22, 用户令"SERVER_DEFAULT_MAX_TOKENS = 393,216
  * 不要, 这些东西都不对")。以前这里写死 393216(384K), 是一个谁也说不出依据的数: 1M 上下文下它比 ctx 小,
  * 等于服务端替客户端定了一个没人知道的闸。生成该停在哪只有两个合法答案 —— 模型吐 EOS, 或者位置撞到 ctx;
@@ -462,6 +463,8 @@ server_config parse_options(int argc, char **argv) {
             c.engine.backend = parse_backend_arg(need_arg(&i, argc, argv, arg), arg);
         } else if (!strcmp(arg, "--cpu")) {
             c.engine.backend = DS4_BACKEND_CPU;
+        } else if (ds4_tier_parse_cli_arg(arg, &i, argc, argv)) {
+            continue;
         } else {
             server_log(DS4_LOG_DEFAULT, "ds4-server: unknown option: %s", arg);
             usage(stderr);

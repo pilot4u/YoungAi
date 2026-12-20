@@ -39,6 +39,8 @@ typedef struct {
     uint32_t expand;               /* expand=N(缺省 4): 装料时让部署态把每道训练题改写成 N 组同格式 jsonl 新问答一起训, 缓存 <data>.expandN.jsonl(0 = 关, 老路逐位同), core_ptrain_expand.c */
     uint32_t layer_lo, layer_hi;   /* 训练哪几层的放大器(含两端); 只训末层时出口反传是闭式的, 不用穿注意力 */
     uint32_t rank, topk, epochs, batch, maxlen, probe_n, probe_tok, seed;
+    uint32_t token_mean;           /* loss_norm=token: 一次参数更新内每个有效目标等权；sample(缺省)保留各段等权。只改训练缩放，产物格式不变。 */
+    float rankprob;                /* 0 关闭；>0 加概率排序，不能同时开原margin或V步；评估仍是纯KL。 */
     uint32_t budget_s;             /* budget_s=N(11-02, 缺省 0 = 不限): 训练墙上时间预算(秒, 从第一步起算, 不含装载/第 0 步评估)。到了就把当前批当本轮最后一批:
                                     * 照常轮末评估 + 落 ckpt, 然后不再开下一轮。为什么是硬闸不是算料: 用户定"本地一轮 ≤ 1 小时", 料长/步速的账总有漂移(ent04 账 ~100 分钟/轮实跑 62),
                                     * 闸在训练器里才保证超时不是靠人盯。与 max_steps 不同: max_steps 是计时模式(不评估不存盘), 这里产物照样能挂 */
@@ -46,8 +48,10 @@ typedef struct {
     uint32_t vq_hot, vq_knn, vq_group, vq_bs, vq_check;   /* 每层每步最热几个专家(缺省 4) / 码本近邻数(16) / 每趟梯度几层一组(5) / 每步批几题(≥batch, 缺省 16) / 1 = 第 1 轮先做一阶预测对实测的机制审计 */
     float vq_frac;                 /* 每步每矩阵最多改多少份组(缺省 0.005): 一阶线性化只在小步内成立, PV-Tuning 同一取舍 */
     float vq_tail;                 /* vq_tail=τ(11-02 晚): V 步选码/审计趟按行尾权 w = min(16, max(1, KL/τ))(ds4_gpu_bwd_kl_tail); 0 = 关。留出评估不加权 */
+    float margin, margin_p1, margin_gap;   /* margin=λ(11-05, 缺省 0 关) / margin_p1(缺省 0.5) / margin_gap(缺省 1.0 nat): 教师自信位的 argmax 边际项, 见 ds4_gpu_bwd.h ds4_gpu_bwd_kl_margin;
+                                            * 只在反传趟开(pt_run_list grad=1), 评估趟关 ⇒ 报出来的留出/批 KL 仍是老口径, 训练时批损失含它 */
     uint32_t vq_docs;              /* vq_docs=N(11-02 晚, 缺省 4): V 步每轮的"前缀文档份"带 N 篇(BOS 开头的长行: agent 头行那种 10k 前缀 + 2k 靶), 轮转; ids 流仍每轮 1 篇一份 */
-    char vq_init[1024];            /* vq_init=<③ 目录>(11-02 深夜): V 步起点 = 这份索引补丁盖上后的态(续训 / 跨层叠); 它的记录并进本趟日志 ⇒ 每个 ckpt 自包含可单独挂 */
+    char vq_init[1024];            /* 索引补丁起点：V 步继续选码；低秩训练固定这些码字，并随每个 ckpt 保存，训练/部署用同一份模型。 */
     uint32_t data_eval;            /* data_eval=1(11-02): 给了 eval= 时 data 的料也照常 FNV 五取一留出(缺省 0 = 老规矩不留出) —— V 步要知识留出与编程判决份两边都把门 */
     uint32_t ctxlen;               /* ctxlen=N(10-25, 缺省 0 = maxlen): 样本最长可到 N 位; 超过 maxlen 的 one-hot 样本按"前缀只预填、尾窗才反传"过 ——
                                     * 前 sn−maxlen 位当普通预填进 KV 缓存(不存档不反传), 最后 maxlen 位存档 + 反传, 损失只算尾窗里的目标。
@@ -68,12 +72,15 @@ typedef struct {
     uint8_t hcmid[16];             /* hccheck 里层号后跟 m(如 32m) = 扰动点放在该层中段(注意力半层出口、ffn 半层入口) */
     uint32_t hcl[16], nhcl;        /* hccheck=a/b/..: 逐层定位反传错在哪 —— 在第 k 层入口沿解析梯度扰动 hc, 有限差分对解析(冻结选择), 打完就退出 */
     uint32_t diag;                 /* 1 = 逐位诊断(core_ptrain_diag.c): 每道题答案逐位并排 教师 / 挂 ③ / 部署态 前几名, 写 out/diag.txt, 不训练就退出 */
+    uint32_t diag_save;            /* diag=7/8/9/11、max_steps=1允许3；10只作稳定性核查，禁止保存候选。 */
+    float diag_radius;             /* diag=9/10/11预先固定的完整补丁变化量，不根据评分结果回调。 */
     uint32_t teachercheck;         /* 1 = 教师表全部重算, 每题一块算两遍(必须逐位同) + 切三块算一遍(分块等价), 打完就退出(10-11: 超长续算改分块后的门); 2 加逐位解码参照; 3 再加 W=8(解码核)/W=9(预填核)对解码 —— 预填路与解码路差在哪的门 */
     uint32_t packcheck;            /* 1 = 合批的门(①一题一包与单题路逐位同 ②一包两份的有限差分), 2 = STE 尖峰普查(单题路按题长扫 L8 有限差分); 打完就退出(core_ptrain_diag.c) */
     uint32_t nopack;               /* 1 = 训练/评估不合批(一题一题过, 10-02 之前的路; 只作对照) */
     int32_t dbg_layer;             /* ≥0 = 该层 ffn 半层反传逐步打梯度范数(第一题那几行, core_ptrain_layer.c pt_dbg), 定位哪一步把梯度算大; 缺省 -1 */
     uint32_t poison;               /* 1 = 毒值测试: 每层反传前把梯度暂存整块、状态第 n 行以后、本层窗口填 NaN, 哪层先出 NaN = 那层读了没写过的内存 */
-    float lr, clip, init_std;
+    float lr, lr_b, clip, init_std; /* lr_b=0 沿用 lr；诊断双学习率时只改变 B 的更新。 */
+    float dec_boost;               /* dec_boost(>1 开启, 缺省 1 关): 仅训练期对 EOS/</think> 决策位放大损失与梯度权重, 评估保持 unweighted KL */
 } pt_cfg;
 
 /* 一个教师上下文块(同一份 context 的题共一块): 教师序列 = 材料 + 空行 + 问题, 同块的题共享前 lcp 个 token(前缀快照的依据)。
@@ -190,9 +197,10 @@ typedef struct {
     uint32_t K;      /* A/B 的总行数 = k2 + rank */
     uint32_t k2;     /* 前 k2 行是挂着的 ② 的低秩件(冻结: 梯度每步清零, 落盘不写; 11-01 ③ 叠 ②); ② 无低秩 / 训 ② 本身时 0 */
     ds4_gpu_tensor *gA[DS4_MAX_LAYER], *gB[DS4_MAX_LAYER], *mA[DS4_MAX_LAYER], *vA[DS4_MAX_LAYER], *mB[DS4_MAX_LAYER], *vB[DS4_MAX_LAYER];
-    ds4_gpu_tensor *tid, *tp, *trest, *loss;   /* 一个样本的教师表 / 逐行损失(设备) */
+    ds4_gpu_tensor *tid, *tp, *trest, *loss, *wrow;   /* 一个样本的教师表 / 逐行损失 / 逐行权重(设备) */
     ds4_gpu_tensor *gxn, *gx, *ghc, *gpre, *gy, *T, *gT;   /* 反传暂存(按 maxlen 行); ghc/gpre 在多层模式下 = 逐层往下传的 g_hc / g_pre_mix */
-    float *loss_h;
+    float *loss_h, *wrow_h;
+    uint64_t grad_tokens;          /* 本次 pt_run_list 的有效目标总数；0 = 单题诊断，按该题目标数归一。退出批次后恢复。 */
     /* 决策位读数(10-22, docs/think_close.md §4): dec_on 期间 pt_loss_rows 把目标是 dec_ids(EOS / </think>)的位单独累计 —— 这几位的 KL 与教师给它的 p。
      * 为什么: 留出 KL 是逐位平权, 一道题几百位里决策位只有一位, 量化把它压 4~22 倍在总 KL 里看不见(10-17 的 ③ 留出 −46% 而生成纹丝不动) */
     int dec_on; int32_t dec_ids[2]; double dec_kl, dec_tp; uint32_t dec_n;
@@ -220,6 +228,10 @@ typedef struct {
 static inline bool pt_runnable(const pt_run *r, const pt_sample *s) {
     return s->top_id && (s->sn <= r->st.cap_tok || ((s->sft || s->raw) && s->sn + 8u <= r->st.ctx));   /* st.ctx = max(ctxlen, maxlen) + 8 */
 }
+/* core_ptrain_norm.c: 目标窗口与梯度分母共用一处，避免前缀/跳过的样本混进 token 数。pfx 可传 NULL。 */
+uint32_t pt_loss_offset(const pt_run *r, const pt_sample *s, uint32_t *pfx);
+uint64_t pt_batch_loss_tokens(const pt_run *r, const pt_sample *const *ss, uint32_t n);
+float pt_loss_scale(const pt_cfg *c, const pt_run *r, uint32_t m);
 /* 一个样本答案位的损失 + logits 梯度(就地写进 logits 第 row 行起 m−off 行; *glog = 那几行的视图, 调用方 free)。
  * off = 答案位里跳过前几位(前缀形态: 落在前缀里的目标没有 logits 行), 表指针按它偏移; 老路传 0 */
 bool pt_loss_rows(const pt_cfg *c, pt_run *r, ds4_gpu_tensor *logits, uint32_t row, const pt_sample *s, uint32_t off, double *loss, uint32_t *ntok, ds4_gpu_tensor **glog);
@@ -227,7 +239,10 @@ bool pt_run_alloc(ds4_engine *e, const pt_cfg *c, pt_run *r);
 void pt_run_free(pt_run *r);
 bool pt_step_sample(ds4_engine *e, const pt_cfg *c, pt_run *r, const pt_sample *s, int grad, double *loss_sum, uint32_t *ntok);
 bool pt_save_amp(const pt_cfg *c, pt_run *r, const char *dir);   /* ③ 落盘: amp_Lnn.bin(f32) + base.fnv */
+bool pt_frozen_vq_load(const pt_cfg *c);   /* 低秩训练加载/恢复固定补丁；V 步仍由自己的日志管理 */
+bool pt_frozen_vq_save(const pt_cfg *c, const char *dir);
 bool pt_eval(ds4_engine *e, const pt_cfg *c, pt_run *r, const pt_data *d, int which, uint32_t cap_n, double *kl, int hold, double *li, uint32_t *ni, double *di);   /* core_ptrain.c; V 步的轮末评估也用 */
+void pt_dec_begin(pt_run *r); void pt_dec_end(pt_run *r, double *kl, double *tp, uint32_t *n);   /* 决策位读数开闸/收闸(core_ptrain.c); V 步的起点态 / 轮末评估也报决策位(11-03) */
 bool pt_vstep_run(ds4_engine *e, const pt_cfg *c, pt_run *r, const pt_data *d, const uint32_t *ord, uint32_t ntr, double kl_ev0, FILE *lf, double t0);   /* core_ptrain_vstep.c */
 long pt_mem_mb(void);   /* 可用内存 MB(/proc/meminfo; 没有 = -1), core_ptrain.c */
 /* 一个优化步(core_ptrain.c): 全局梯度范数 → 裁剪系数 → 各训练层 A/B 的 Adam(step 从 1 起)。步 1 与步 2 共用, 同一个 Adam 状态 */
@@ -235,6 +250,25 @@ bool pt_opt_step(const pt_cfg *c, pt_run *r, uint32_t step, double *gnorm, int *
 /* 步 2(core_ptrain_onpolicy.c): qs[0..nq) = 本轮步 1 过的训练题号; 当前 ③ 存到 out/live 挂上去采样 → 教师打分 → 训, 步数接着 *step 往下记 */
 bool pt_onpolicy(ds4_engine *e, const pt_cfg *c, pt_run *r, const pt_data *d, const uint32_t *qs, uint32_t nq, uint32_t ep, uint32_t *step, FILE *lf, double t0);
 bool pt_diag(ds4_engine *e, const pt_cfg *c, pt_run *r, const pt_data *d);   /* diag=1: 逐位诊断, core_ptrain_diag.c(会把 ③ 的 A 置零, 跑完只能退出) */
+bool pt_shapecheck(ds4_engine *e, const pt_cfg *c, pt_run *r, const pt_data *d); /* diag=12: 固定1022个目标，对齐2048前向；不更新、不保存权重。 */
+bool pt_optcheck(ds4_engine *e, const pt_cfg *c, pt_run *r, const pt_data *d); /* diag=2 重复短对照；3 再用 FP32 核验同一输出分解；只写指标。 */
+bool pt_actcheck(ds4_engine *e, const pt_cfg *c, pt_run *r, const pt_sample *s, uint32_t layer, uint32_t row, unsigned arm); /* 固定权重，只扰动激活。 */
+bool pt_stability(ds4_engine *e, const pt_cfg *c, pt_run *r, const pt_sample *const *ss, uint32_t ns, uint32_t nt, ds4_gpu_tensor **a, ds4_gpu_tensor **b);
+typedef struct pt_geometry pt_geometry; /* diag=6：等价因子坐标诊断，不保存权重。 */
+pt_geometry *pt_geometry_new(const pt_cfg *c, pt_run *r);
+void pt_geometry_free(pt_geometry *g);
+bool pt_geometry_basis(const pt_cfg *c, pt_run *r, pt_geometry *g, unsigned arm);
+bool pt_geometry_equivalence(const pt_cfg *c, pt_run *r, pt_geometry *g, unsigned arm);
+bool pt_geometry_before(const pt_cfg *c, pt_run *r, pt_geometry *g, uint32_t nrow, unsigned arm, uint32_t step);
+bool pt_geometry_measure(const pt_cfg *c, pt_run *r, pt_geometry *g, unsigned arm, bool matched, double *norm);
+bool pt_geometry_rescale(const pt_cfg *c, pt_run *r, pt_geometry *g, double norm);
+bool pt_projected_gradient(const pt_cfg *c, pt_run *r, double *gnorm);
+bool pt_geometry_project(const pt_cfg *c, pt_run *r, pt_geometry *g, double *gnorm);
+double pt_geometry_reference(const pt_geometry *g);
+bool pt_loss_mode(const pt_cfg *c, bool training);
+bool pt_loss_config(const pt_cfg *c);
+bool pt_loss_is_training(void);
+bool pt_loss_kl(const pt_cfg *c, pt_run *r, ds4_gpu_tensor *g, ds4_gpu_tensor *logits, uint32_t row, uint32_t m, float scale);
 
 /* core_ptrain_layer.c: 多层模式。alloc 分逐层缓冲与前向存档(层入口 hc/pre_mix/组号, engram 层另存门输入); bwd 从 r->ghc/r->gpre
  * (末层输出处的梯度)起, 第 hi 层到第 lo 层逐层"重算本层 → 倒推梯度", 放大器梯度累加进 gA/gB。训练段必须到末层(hi = 最后一层):

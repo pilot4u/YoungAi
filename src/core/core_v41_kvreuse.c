@@ -42,7 +42,11 @@ int ds4_engine_v41_last_reused(void) { return g_last_reused; }
  * 而磁盘候选只比 token 前缀不认人(2026-11-23)。 */
 static char g_v41_conv[64];
 
+#ifdef DS4_NO_GPU
+int32_t *ds4_engine_v41_kv_stale_prompt(uint32_t *n) { if (n) *n = 0; return NULL; }
+#else
 static ckpt K[CK_SLOTS];   /* ckpt/CK_PROMPT/CK_END 在 core_v41_ckpt.h(磁盘模块共用同一份定义) */
+
 
 /* ★检查点显存回收(2026-11-12)★: CK_PROMPT/CK_END 是进程级常驻的 KV 检查点, 不是请求态 —— 它们不随 ds4_v41_req_close / v41_state_free 释放。
  * 这里给出真正的释放口: 显存缓冲(ckv/idk/win/cpk/cps/mainh/logits)全 free, CPU 的 tok/sig 也 free(只在 release_all 全丢时)。
@@ -345,3 +349,4 @@ uint32_t v41_kvreuse_restore(ds4_v41_state *st, const int32_t *prompt, uint32_t 
             (double)k->bytes / 1048576.0, np - k->n);
     return k->n;
 }
+#endif

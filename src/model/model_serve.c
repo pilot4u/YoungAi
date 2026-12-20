@@ -21,7 +21,7 @@
 #define TR_UP_TRIES 120               /* 等 /v1/models 可达: 120 × 5 s = 10 分钟(冷启拷 106 GB 到页缓存约 1.5 分钟; 盘慢的机器给足) */
 #define TR_RESTART_RECOVER_TRIES 10   /* ★12-02 用户令★: 崩后等 10 分钟; 每分钟(60 s)读一次 MemAvailable, 到 >105 GB 才起 */
 #define TR_RESTART_RECOVER_SLEEP_S 60 /* 每分钟监控的采样间隔 */
-#define TR_SMOKE_PROMPT "{\"model\":\"deepseek-chat\",\"temperature\":0,\"max_tokens\":48,\"messages\":[{\"role\":\"user\",\"content\":\"用一句话解释什么是市盈率(PE), 并说明它偏高通常意味着什么。\"}]}"
+#define TR_SMOKE_PROMPT "{\"model\":\"deepseek-chat\",\"temperature\":0,\"max_tokens\":48,\"messages\":[{\"role\":\"user\",\"content\":\"用一句话回答：1+1等于几？\"}]}"
 
 static struct { pthread_mutex_t mu; tr_model_phase phase; pid_t pid; int port; } g = { PTHREAD_MUTEX_INITIALIZER, TR_MODEL_IDLE, 0, 0 };
 static void set_phase(tr_model_phase p) { pthread_mutex_lock(&g.mu); g.phase = p; pthread_mutex_unlock(&g.mu); }
@@ -63,10 +63,17 @@ static bool has_gr(const char *dir) {
 
 /* 看门狗线程: 与子进程同生共死; 它退了就把状态放回 IDLE */
 static void *watchdog(void *arg) {
-    const pid_t pid = (pid_t)(intptr_t)arg; int bad = 0, st = 0;
+    const pid_t pid = (pid_t)(intptr_t)arg; int bad = 0;
+#ifndef _WIN32
+    int st = 0;
+#endif
     for (;;) {
         sleep(5);
+#ifdef _WIN32
+        if (!ds4_win_pid_alive((long)pid)) break;
+#else
         if (waitpid(pid, &st, WNOHANG) == pid) break;
+#endif
         const long a = tr_mem_avail_mb();
         if (a >= 0 && a < TR_WD_KILL_MB) bad++; else bad = 0;
         if (bad >= 2) {
@@ -124,8 +131,34 @@ bool tr_model_start_sync(int model_port, FILE *log) {
     time_t now = time(NULL); struct tm tm; localtime_r(&now, &tm);
     snprintf(trace, sizeof trace, "%s/serve_%04d%02d%02d_%02d%02d%02d.txt", td, tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
     { char cp[TR_PATH + 48]; snprintf(cp, sizeof cp, "%s/current", td); FILE *cf = fopen(cp, "w"); if (cf) { fprintf(cf, "%s\n", trace); fclose(cf); } }
+    char srv_bin[TR_PATH + 128], root_srv[TR_PATH + 32];
+#ifdef _WIN32
+    snprintf(root_srv, sizeof root_srv, "%s/ds4-server.exe", tr_root);
+    if (access(root_srv, F_OK) == 0) {
+        snprintf(srv_bin, sizeof srv_bin, "%s", root_srv);
+    } else if (access("./ds4-server.exe", F_OK) == 0) {
+        snprintf(srv_bin, sizeof srv_bin, "./ds4-server.exe");
+    } else {
+        snprintf(srv_bin, sizeof srv_bin, "%s/gguf/hub/model/bin/ds4-server.exe", tr_root);
+        if (access(srv_bin, F_OK) != 0) snprintf(srv_bin, sizeof srv_bin, "./ds4-server.exe");
+    }
+#else
+    snprintf(root_srv, sizeof root_srv, "%s/ds4-server", tr_root);
+    if (access(root_srv, X_OK) == 0) {
+        snprintf(srv_bin, sizeof srv_bin, "%s", root_srv);
+    } else if (access("./ds4-server", X_OK) == 0) {
+        snprintf(srv_bin, sizeof srv_bin, "./ds4-server");
+    } else {
+#ifdef __APPLE__
+        snprintf(srv_bin, sizeof srv_bin, "%s/gguf/hub/model/bin/darwin-arm64/ds4-server", tr_root);
+#else
+        snprintf(srv_bin, sizeof srv_bin, "%s/gguf/hub/model/bin/ds4-server", tr_root);
+#endif
+        if (access(srv_bin, X_OK) != 0) snprintf(srv_bin, sizeof srv_bin, "./ds4-server");
+    }
+#endif
     const char *argv[64]; int na = tr_ds4_base_argv(argv, 40, mdl, zch, NULL, 0);
-    argv[0] = "./ds4-server";
+    argv[0] = srv_bin;
     snprintf(ps, sizeof ps, "%d", model_port); snprintf(bud, sizeof bud, "%d", TR_SERVE_BUDGET_MB);
     argv[na++] = "--mem-budget-mb"; argv[na++] = bud; argv[na++] = "--host"; argv[na++] = "127.0.0.1"; argv[na++] = "--port"; argv[na++] = ps;
     argv[na++] = "--trace"; argv[na++] = trace;
@@ -148,10 +181,17 @@ bool tr_model_start_sync(int model_port, FILE *log) {
     pid = tr_child_spawn(argv, slog, false);
     if (pid < 0) { tr_logf(log, "★fork 失败★"); goto out; }
     pthread_mutex_lock(&g.mu); g.pid = pid; g.port = model_port; pthread_mutex_unlock(&g.mu);
-    int st2 = 0; bool up = false;
+    bool up = false;
+#ifndef _WIN32
+    int st2 = 0;
+#endif
     for (int i = 0; i < TR_UP_TRIES; i++) {
         if (tr_http_local(model_port, "GET", "/v1/models", NULL, NULL, 3) == 200) { up = true; break; }
+#ifdef _WIN32
+        if (!ds4_win_pid_alive((long)pid)) { pid = -1; break; }
+#else
         if (waitpid(pid, &st2, WNOHANG) == pid) { pid = -1; break; }
+#endif
         sleep(5);
     }
     if (!up) { tr_logf(log, "★没起来(%s), 看 %s★", pid < 0 ? "进程已退" : "10 分钟 /v1/models 还不可达", slog); goto out; }

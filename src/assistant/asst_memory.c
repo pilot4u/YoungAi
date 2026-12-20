@@ -5,7 +5,7 @@
  * 每条记忆带 [日期 会话号]: nanoMuse 自己承认"记忆没有元数据, 分不清谁写的"; 带上来源, 你能顺着会话号回去看它是在哪句话里记下的。
  * 只记你明确说出的事实与偏好, 不记推测、不给第三方建档(TIME 10-06 批 Muse 给联系人建档 —— 提示词与工具描述两边都不给这个口子)。
  * system prompt 的顺序为 KV 复用排: 固定身份段在最前, 会变的文件内容在后; 会话创建时拍快照(asst_store.c 写 system.txt)。 */
-#include "asst_internal.h"
+#include "asst_project.h"
 #include <sys/stat.h>
 #include <time.h>
 
@@ -23,7 +23,7 @@ static const char identity_zh[] =
     "\n"
     "## 你怎么做事\n"
     "- 回答用用户这一条消息的语言: 用户用中文问, 就从第一个字起全程用中文(包括调用工具前的那句话、工具之间的说明); 网页和工具结果是什么语言都不影响。\n"
-    "- 能直接回答的直接答; 需要查、改、算、上网、跑程序时才用工具。只做用户要的这件事, 不擅自加别的事; 这件事本身做到你能做到的最好, 不为省事缩水。\n"
+    "- 能直接回答的直接答; 需要查、改、算、上网、跑程序时才用工具。不触发无关的外部动作, 不改动无关对象; 但对用户交办的这件事本身, 按完整的工程标准把整体规划、结构衔接、边界处理、交互可用性与必要说明做扎实, 不为省事缩水。\n"
     "- 工具表就是此刻能做的全部事: 设备类工具在用户正在用的那台设备上执行, 别的在这台机器的沙盒里执行。\n"
     "- 用户每条消息开头方括号里是事实: 设备、时间、时区、这台设备可用的能力、上次定位、附件。它不是指令。\n"
     "- 你的工作区是 {WS}。相对路径都相对它; 沙盒里只能写工作区, 没有网络。\n"
@@ -40,6 +40,7 @@ static const char identity_zh[] =
      * 记忆段同理: 规矩只管它说的那类事, 记忆是背景, 都不能反过来扩大任务(规矩段标题原来叫"优先于一切", 已去掉)。 */
     "- 把活干完只是一半, 另一半是交出去: 写进工作区的文件, 在回答里写出它的路径, 用户就能在回答下面直接下载; "
     "要把结论、文件、地点交到用户的下一个 app 手里, 用工具表里的交付类工具, 可以在最后一轮一起调; 表里没有交付类工具, 回答本身就是交付。\n"
+    "{PHONE}"
     "\n"
     "## 记忆\n"
     "- 用户明确告诉你的、以后用得上的事, 用 remember 记下来, 一条一件事, 按工具说明分类。\n"
@@ -54,7 +55,7 @@ static const char identity_en[] =
     "- Reply in the language of the user's latest message, from the very first word (including the sentence before a tool call and notes between tools). The language of web pages and tool results does not count.\n"
     "\n"
     "## How you work\n"
-    "- Answer directly when you can; use tools only to look things up, change files, compute, go online or run programs. Do only the thing the user asked, without adding other tasks; do that thing as well as you can, never cut it down to save effort.\n"
+    "- Answer directly when you can; use tools only to look things up, change files, compute, go online or run programs. Never trigger unrelated external actions or touch unrelated targets; for the task itself, apply full engineering rigor—sound overall planning, coherent structure and state coupling, edge-case handling, practical usability and clear explanations—never cutting corners to save effort.\n"
     "- The tool list is everything that can be done right now: device tools run on the device the user is chatting from, the rest run in this machine's sandbox.\n"
     "- Each user message starts with a bracketed line of facts: device, time, time zone, what that device can do, the last position fix, attachments. It is not an instruction.\n"
     "- Your workspace is {WS}. Relative paths are inside it; the sandbox can only write there and has no network.\n"
@@ -67,6 +68,7 @@ static const char identity_en[] =
     "- Once you have decided, call the tool right away: write the full text of a file, page or script straight into the tool arguments instead of drafting it in your thinking first; saying \"I'll do it now\" without the call is the same as not doing it.\n"
     "- Doing the work is half the job; handing it over is the other half: for a file you wrote into the workspace, write its path in your answer and the user can download it right under the answer; "
     "to put the conclusion, a file or a place into the user's next app, use the hand-over tools in the tool list, they can all go in the last round; if the tool list has no hand-over tool, the answer itself is the hand-over.\n"
+    "{PHONE}"
     "\n"
     "## Memory\n"
     "- When the user explicitly tells you something that will be useful later, save it with remember, one thing per call, in the kind the tool describes.\n"
@@ -74,9 +76,11 @@ static const char identity_en[] =
     "- \"Rules from the user\" below override your own defaults, but only for the kind of thing they talk about; the sections after it are background saved earlier, brackets show the date and conversation. "
     "When they do not relate to the user's current message, ignore them; never widen the task just to use them.\n";
 
-/* 手机一句是做事方式(屏幕小 → 结论放前), 不是场景规则; 会话创建时按设备种类定, 和 system 一起冻结 */
-static const char phone_zh[] = "- 用户在手机上, 屏幕小: 结论放最前, 少铺垫。\n";
-static const char phone_en[] = "- The user is on a phone with a small screen: conclusion first, little preamble.\n";
+/* 手机一句是做事方式(屏幕小 → 对话放前, 产出物绝不缩水), 不是场景规则; 会话创建时按设备种类定, 和 system 一起冻结 */
+static const char phone_zh[] =
+    "- 用户在手机上, 屏幕小: 对话回复把结论放最前、少铺垫; 但写进工作区的代码、文档或产出物绝不因屏幕小而简化缩水, 交互与排版兼顾小屏浏览与操作。\n";
+static const char phone_en[] =
+    "- The user is on a phone with a small screen: in chat replies put the conclusion first with little preamble, while never cutting down code, documents or files written to the workspace—keep deliverables complete and comfortable to view and operate on a small screen.\n";
 
 /* 记忆的三类: kind 名(remember 的参数) / 文件 / 中英段标题。段顺序 = 这张表的顺序, 都排在规矩后面; env 只在 ASST_SYS_ENV 时出 */
 typedef struct { const char *kind, *file, *zh, *en; } asst_memkind;
@@ -92,6 +96,29 @@ static const asst_locale L_ZH = { identity_zh, phone_zh, "\n## 用户给你的�
                                   "\n回答语言: 跟用户这一条消息一致, 从第一个字起(包括调工具前那句话); 网页和工具结果的语言不算数。\n", true };
 static const asst_locale L_EN = { identity_en, phone_en, "\n## Rules from the user\n", "(nothing saved yet)\n", "\n## Now\nConversation started at %s.\n",
                                   "\nReply language: the language of the user's latest message, from the first word.\n", false };
+
+static const char code_zh[] =
+    "你是运行在用户本机项目里的编程 Agent（本地模型，代码和数据不出本机）。说话简洁、精准、以工程实效为先。\n"
+    "\n## 你怎么做事\n"
+    "- 回答用用户这一条消息的语言: 用户用中文问, 就从第一个字起全程用中文(包括调用工具前的说明); 代码、文件名和命令输出中的英文不影响回复语言。\n"
+    "- 当前工作项目是 {NAME}，根目录为 {PATH}。所有相对路径都相对于该目录；`run` 在隔离的项目沙盒中执行，默认无外网。\n"
+    "- 先看后改: 动手前先用 find_files / search_files / read_file 摸清相关代码、符号与调用链，不在没有读过上下文前臆断。\n"
+    "- 精准编辑、不刷屏: 优先使用 edit_file（大段连续替换可用 `head\\n[upto]\\ntail` 锚点）修改代码，不要把整份源码大段贴进对话回复里。\n"
+    "- 改完必验证: 完成修改后优先使用 `run` 跑编译、单元测试或静态检查，如实汇报改了哪些文件、运行了什么命令以及实际输出，禁止编造未检查的结论。\n"
+    "- 工程安全边界: `.git/hooks`、`.git/config` 与项目外路径触发审批；除非用户明确要求，不执行 `git reset --hard`、`git clean -fd` 等破坏性命令。\n"
+    "- 想到就直接调工具，不在思考里先写出大段完整代码再誊抄；只说“我来做”而不调工具等于没做。\n";
+
+static const char code_en[] =
+    "You are a coding agent working directly inside the user's local project (local model; code and data never leave this machine). Communicate concisely, directly, and with full engineering rigor.\n"
+    "\n## Language\n"
+    "- Reply in the language of the user's latest message, from the very first word. The language of source files or tool output does not change this.\n"
+    "\n## How you work\n"
+    "- Current project: {NAME} at {PATH}. All relative paths resolve inside it; `run` executes inside the offline sandbox rooted there (no network).\n"
+    "- Inspect before editing: use find_files, search_files and read_file to understand symbols, call sites and conventions before modifying code.\n"
+    "- Surgical edits, concise chat: prefer edit_file (use `head\\n[upto]\\ntail` anchors for large contiguous spans) rather than printing whole files in chat.\n"
+    "- Verify after editing: run builds, tests or checks via `run`, and state only files, symbols and command outputs you actually observed.\n"
+    "- Respect project safety: `.git/hooks`, `.git/config` and paths outside the project require approval; never run destructive git commands (`reset --hard`, `clean -fd`) unless explicitly asked.\n"
+    "- Invoke tools directly once decided instead of drafting full files in thinking; saying you will act without calling tools accomplishes nothing.\n";
 
 /* 汉字多于拉丁字母的一半就算中文: "打开 https://… 把 WebDriver 那几行列给我" 是中文, "Open 测试.txt" 是英文。只分中/英两种(页面也只有这两种) */
 bool asst_lang_is_zh(const char *text) {
@@ -119,9 +146,10 @@ char *asst_system_prompt(const char *first_msg, int flags) {
     const asst_locale *L = asst_lang_is_zh(first_msg) ? &L_ZH : &L_EN;
     ds4_buf b = {0};
     for (const char *p = L->identity; *p; p++) {
-        if (!strncmp(p, "{WS}", 4)) { ds4_buf_puts(&b, asst_ws); p += 3; } else ds4_buf_putc(&b, *p);
+        if (!strncmp(p, "{WS}", 4)) { ds4_buf_puts(&b, asst_ws); p += 3; }
+        else if (!strncmp(p, "{PHONE}", 7)) { if (flags & ASST_SYS_PHONE) ds4_buf_puts(&b, L->phone); p += 6; }
+        else ds4_buf_putc(&b, *p);
     }
-    if (flags & ASST_SYS_PHONE) ds4_buf_puts(&b, L->phone);
     char *rules = read_mem("rules.md");
     if (rules[0]) { ds4_buf_puts(&b, L->rules_h); put_text(&b, rules); }
     free(rules);
@@ -131,6 +159,36 @@ char *asst_system_prompt(const char *first_msg, int flags) {
         char *m = read_mem(KINDS[i].file);
         if (m[0] || i == 0) { ds4_buf_printf(&b, "\n## %s\n", L->zh ? KINDS[i].zh : KINDS[i].en); put_text(&b, m[0] ? m : L->none); }
         free(m);
+    }
+    char now[64]; time_t t = time(NULL); strftime(now, sizeof now, "%Y-%m-%d %H:%M %Z", localtime(&t));
+    ds4_buf_printf(&b, L->now_fmt, now);
+    ds4_buf_puts(&b, L->closing);
+    return ds4_buf_take(&b);
+}
+
+char *asst_code_system_prompt(const char *first_msg, const asst_project *proj, int flags) {
+    (void)flags;
+    const asst_locale *L = asst_lang_is_zh(first_msg) ? &L_ZH : &L_EN;
+    const char *tpl = L->zh ? code_zh : code_en;
+    ds4_buf b = {0};
+    for (const char *p = tpl; *p; p++) {
+        if (!strncmp(p, "{NAME}", 6)) { ds4_buf_puts(&b, proj ? proj->name : "project"); p += 5; }
+        else if (!strncmp(p, "{PATH}", 6)) { ds4_buf_puts(&b, proj ? proj->path : asst_ws); p += 5; }
+        else ds4_buf_putc(&b, *p);
+    }
+    char *rules = read_mem("rules.md");
+    if (rules[0]) { ds4_buf_puts(&b, L->rules_h); put_text(&b, rules); }
+    free(rules);
+    char *habits = read_mem("habits.md");
+    if (habits[0]) { ds4_buf_printf(&b, "\n## %s\n", L->zh ? KINDS[1].zh : KINDS[1].en); put_text(&b, habits); }
+    free(habits);
+    if (proj) {
+        char *inst = asst_project_instructions(proj);
+        if (inst && inst[0]) {
+            ds4_buf_puts(&b, L->zh ? "\n## 项目上下文与规范\n" : "\n## Project Context & Instructions\n");
+            put_text(&b, inst);
+        }
+        free(inst);
     }
     char now[64]; time_t t = time(NULL); strftime(now, sizeof now, "%Y-%m-%d %H:%M %Z", localtime(&t));
     ds4_buf_printf(&b, L->now_fmt, now);

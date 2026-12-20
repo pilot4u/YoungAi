@@ -38,7 +38,8 @@ static int plugins_request(const char *amp, const char *pt, char *err, size_t er
         snprintf(err, errn, "服务在停");
         return -1;
     }
-    server_log(DS4_LOG_DEFAULT, "ds4-server: 切换插件已排队: 侧车 %s / 后训练 %s(等前面的请求答完)", amp && amp[0] ? amp : "(不挂)", pt && pt[0] ? pt : "(不挂)");
+    server_log(DS4_LOG_DEFAULT, "ds4-server: 切换插件已排队: 侧车 %s / 后训练 %s(等前面的请求答完)",
+               amp && amp[0] ? amp : "(不挂)", pt && pt[0] ? pt : "(不挂)");
     return 0;
 }
 
@@ -82,7 +83,8 @@ void server_plugins_apply(server *s, job *j) {
     char err[256] = "";
     const int rc = ds4_engine_v41_switch_plugins(sw->amp, sw->pt, err, sizeof err);
     if (rc == 0) {
-        server_log(DS4_LOG_DEFAULT, "ds4-server: 插件已切换: 侧车 %s / 后训练 %s", sw->amp[0] ? sw->amp : "(不挂)", sw->pt[0] ? sw->pt : "(不挂)");
+        server_log(DS4_LOG_DEFAULT, "ds4-server: 插件已切换: 侧车 %s / 后训练 %s",
+                   sw->amp[0] ? sw->amp : "(不挂)", sw->pt[0] ? sw->pt : "(不挂)");
         char gabs[2056], perr[256] = "";
         if (g_gguf[0] == '/') snprintf(gabs, sizeof gabs, "%s", g_gguf); else snprintf(gabs, sizeof gabs, "%s/%s", tr_root, g_gguf);
         if (!tr_pick_write(gabs, sw->amp, sw->pt, perr, sizeof perr))   /* 切成了但没记下: 不回滚(服务已经在用新的), 只说清下次重起会回到老选择 */
