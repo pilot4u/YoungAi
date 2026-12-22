@@ -145,6 +145,7 @@ void tr_read_fnv_file(const char *dir_abs, char *out, size_t n);
 void tr_emit_posttrains(ds4_buf *b);
 bool tr_best_bundled_pt(const char *gguf_abs, const char *prefix, const char *want_fnv, char *out_abs, size_t out_n);
 bool tr_best_cal_for(const char *want_fnv, char *out_abs, size_t out_n);
+bool tr_best_bundled_cal(const char *gguf_abs, const char *want_fnv, char *out_abs, size_t out_n);
 void tr_pick_read_all(char *g, size_t gn, char *z, size_t zn, char *pt, size_t pn, char *cal, size_t cn);
 bool tr_pick_write(const char *gguf_abs, const char *zch_abs, const char *pt_abs, const char *cal_abs, char *err, size_t errn);
 bool tr_validate_pt_dir(const char *rel_pt, const char *label, const char *want_fnv, bool need_weights,

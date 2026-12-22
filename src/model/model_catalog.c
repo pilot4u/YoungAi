@@ -117,10 +117,15 @@ static void current_base(char out[256]) {
 typedef struct { char abs[TR_PATH + 600]; struct stat st; int rank; } mcand;
 typedef struct { mcand *v; int n, cap; const char *base, *keep[2]; } mscan;
 
+static bool base_name_ok(const char *name, const char *base) {
+    if (!strncmp(name, "Qwen4-35B-A3B", 14) && (name[14] == '-' || name[14] == '.')) return true;
+    const size_t bl = strlen(base);
+    return !bl || (!strncmp(name, base, bl) && (name[bl] == '-' || name[bl] == '.'));
+}
+
 static void add_model(mscan *s, const char *abs, const char *name, const struct stat *st) {
     const bool keep = !strcmp(abs, s->keep[0]) || !strcmp(abs, s->keep[1]);
-    const size_t bl = strlen(s->base);
-    if (bl && !keep && (strncmp(name, s->base, bl) || (name[bl] != '-' && name[bl] != '.'))) return;
+    if (!keep && !base_name_ok(name, s->base)) return;
     char *sc[MAX_SIDECARS]; const int ns = list_sidecars(abs, sc, MAX_SIDECARS);
     for (int i = 0; i < ns; i++) free(sc[i]);
     const int rank = (keep ? 2 : 0) + (ns > 0);
@@ -358,6 +363,7 @@ static int api_load(const tr_req *rq, ds4_buf *out, int serving, int port) {
         if (strcmp(za, "none")) sidecar_fnv(za, have, sizeof have);
         else snprintf(have, sizeof have, "%016llx 0", (unsigned long long)DS4_GR_FNV_SEED);
         tr_best_cal_for(have, def_cal, sizeof def_cal);
+        if (!def_cal[0]) tr_best_bundled_cal(ga, have, def_cal, sizeof def_cal);
         tr_best_bundled_pt(ga, "posttrain-restore", have, def_pt, sizeof def_pt);
     }
     const char *pt_use = keep_pt ? ppt : (def_pt[0] ? def_pt : NULL);

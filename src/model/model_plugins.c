@@ -132,6 +132,38 @@ bool tr_best_bundled_pt(const char *gguf_abs, const char *prefix, const char *wa
     return true;
 }
 
+bool tr_best_bundled_cal(const char *gguf_abs, const char *want_fnv, char *out_abs, size_t out_n) {
+    if (out_abs && out_n) out_abs[0] = 0;
+    if (!gguf_abs || !gguf_abs[0] || !want_fnv || !want_fnv[0] || !out_abs || !out_n) return false;
+    char dir[TR_PATH * 2 + 8], stem[512];
+    snprintf(dir, sizeof dir, "%s", gguf_abs);
+    char *sl = strrchr(dir, '/');
+    if (!sl) return false;
+    const char *name = sl + 1; const size_t nl = strlen(name);
+    *sl = 0;
+    if (nl <= 5) return false;
+    snprintf(stem, sizeof stem, "%.*s-posttrain-cal", (int)(nl - 5), name);
+    DIR *d = opendir(dir);
+    if (!d) return false;
+    struct dirent *de;
+    char best[TR_PATH * 2 + 300] = ""; time_t best_t = -1;
+    while ((de = readdir(d))) {
+        if (de->d_name[0] == '.') continue;
+        if (strcmp(de->d_name, stem) && strncmp(de->d_name, "posttrain-cal", 13)) continue;
+        char sub[TR_PATH * 2 + 300], fnv[40] = "";
+        struct stat st;
+        snprintf(sub, sizeof sub, "%s/%s", dir, de->d_name);
+        if (stat(sub, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+        tr_read_fnv_file(sub, fnv, sizeof fnv);
+        if (strcmp(fnv, want_fnv) != 0 || !has_pt_weights(sub)) continue;
+        if (st.st_mtime > best_t) { best_t = st.st_mtime; snprintf(best, sizeof best, "%s", sub); }
+    }
+    closedir(d);
+    if (!best[0]) return false;
+    snprintf(out_abs, out_n, "%s", best);
+    return true;
+}
+
 bool tr_best_cal_for(const char *want_fnv, char *out_abs, size_t out_n) {
     if (out_abs && out_n) out_abs[0] = 0;
     if (!want_fnv || !want_fnv[0] || !out_abs || !out_n) return false;
