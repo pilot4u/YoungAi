@@ -104,8 +104,7 @@ void ds4_engine_v41_set_posttrain_dir(const char *dir) {
     v41_amp_cache_drop();   /* 同上: 目录换了内容必须重读 */
 #endif
 }
-const char *g_ds4_v41_cal_dir = NULL;
-int g_ds4_v41_cal_explicit = 0;
+const char *g_ds4_v41_cal_dir = NULL; int g_ds4_v41_cal_explicit = 0;
 void ds4_engine_v41_set_posttrain_cal_dir(const char *dir) {
     const int off = dir && (!strcmp(dir, "off") || !strcmp(dir, "none"));
     g_ds4_v41_cal_dir = (!off && dir && dir[0]) ? dir : NULL;
@@ -114,14 +113,11 @@ void ds4_engine_v41_set_posttrain_cal_dir(const char *dir) {
     v41_amp_cache_drop();
 #endif
 }
-const char *ds4_engine_v41_amp_dir(void) { return g_ds4_v41_amp_dir; }
-const char *ds4_engine_v41_posttrain_dir(void) { return g_ds4_v41_pt_dir; }
-const char *ds4_engine_v41_posttrain_cal_dir(void) { return g_ds4_v41_cal_dir; }
+const char *ds4_engine_v41_amp_dir(void) { return g_ds4_v41_amp_dir; } const char *ds4_engine_v41_posttrain_dir(void) { return g_ds4_v41_pt_dir; } const char *ds4_engine_v41_posttrain_cal_dir(void) { return g_ds4_v41_cal_dir; }
 float g_ds4_v41_amp_scale = 1.0f;
 /* β ≤ 0 当"没传"处理(1.0 = 原样)。负 β 是把修正反向注入, 没有任何用途, 不留这条路。 */
 void ds4_engine_v41_set_amp_scale(float s) { g_ds4_v41_amp_scale = s > 0.f ? s : 1.0f; }
-ds4_v41_moe_hook_fn g_ds4_v41_hook = NULL;
-void *g_ds4_v41_hook_ud = NULL;
+ds4_v41_moe_hook_fn g_ds4_v41_hook = NULL; void *g_ds4_v41_hook_ud = NULL;
 void ds4_engine_v41_set_moe_hook(ds4_v41_moe_hook_fn fn, void *ud) { g_ds4_v41_hook = fn; g_ds4_v41_hook_ud = ud; }
 /* 只在第 il 层回调(-1 = 每层都回调)。★不设这个就是每层白拷一遍★: 取料的 D2H(x/y/sel/rw/hc,
  * 外加 prefill 路的逐专家输出 63 MB/块)发生在回调【之前】, 而解算方通常只要一层 —— 40 层里
