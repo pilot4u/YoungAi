@@ -29,14 +29,16 @@ static void write_str(const char *p, const char *s) { FILE *f = fopen(p, "w"); i
 
 static char m_amp[1024], m_pt[1024];
 static char l_amp[1024], l_pt[1024];
-static int mock_req(const char *a, const char *p, char *err, size_t en) {
+static int mock_req(const char *a, const char *p, const char *c, char *err, size_t en) {
     (void)err; (void)en;
     snprintf(m_amp, sizeof m_amp, "%s", a ? a : "");
     snprintf(m_pt, sizeof m_pt, "%s", p ? p : "");
+    (void)c;
     return 0;
 }
-static void mock_status(char *a, size_t an, char *p, size_t pn, int *pend, char *err, size_t en) {
+static void mock_status(char *a, size_t an, char *p, size_t pn, char *c, size_t cn, int *pend, char *err, size_t en) {
     snprintf(a, an, "%s", l_amp); snprintf(p, pn, "%s", l_pt);
+    if (c && cn) c[0] = 0;
     *pend = 0; if (err && en) err[0] = 0;
 }
 static int plug_post(const char *body, ds4_buf *out) {
@@ -144,16 +146,16 @@ int studio_models_test(const char *base) {
       snprintf(p, sizeof p, "%s/amp_L00.bin", pt_ck); write_str(p, "x");
 
       /* serve_pick.txt 往返: 全三项 / 无 */
-      char rg[512], rz[512], rp[512];
-      CHECKM(tr_pick_write(b, sc1, pt_ck, err, sizeof err), "pick_write 3: %s", err);
-      tr_pick_read_all(rg, sizeof rg, rz, sizeof rz, rp, sizeof rp);
+      char rg[512], rz[512], rp[512], rc[512];
+      CHECKM(tr_pick_write(b, sc1, pt_ck, NULL, err, sizeof err), "pick_write 3: %s", err);
+      tr_pick_read_all(rg, sizeof rg, rz, sizeof rz, rp, sizeof rp, rc, sizeof rc);
       CHECKM(!strcmp(rg, b) && !strcmp(rz, sc1) && !strcmp(rp, pt_ck), "pick round-trip 3");
-      CHECKM(tr_pick_write(b, NULL, NULL, err, sizeof err), "pick_write bare");
-      tr_pick_read_all(rg, sizeof rg, rz, sizeof rz, rp, sizeof rp);
-      CHECKM(!strcmp(rz, "none") && !rp[0], "pick round-trip bare");
+      CHECKM(tr_pick_write(b, NULL, NULL, NULL, err, sizeof err), "pick_write bare");
+      tr_pick_read_all(rg, sizeof rg, rz, sizeof rz, rp, sizeof rp, rc, sizeof rc);
+      CHECKM(!strcmp(rz, "none") && !rp[0] && !rc[0], "pick round-trip bare");
 
       /* /api/models/list?hub=0 发现与 loaded/pick 输出 */
-      CHECKM(tr_pick_write(b, sc1, pt_ck, err, sizeof err), "pick_write restore");
+      CHECKM(tr_pick_write(b, sc1, pt_ck, NULL, err, sizeof err), "pick_write restore");
       snprintf(l_amp, sizeof l_amp, "%s", sc1); snprintf(l_pt, sizeof l_pt, "%s", pt_ck);
       tr_live.gguf = "gguf/m/beta.gguf"; tr_live.request = mock_req; tr_live.status = mock_status;
       { tr_req r; memset(&r, 0, sizeof r); snprintf(r.method, sizeof r.method, "GET");
