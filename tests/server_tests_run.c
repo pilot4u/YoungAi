@@ -144,6 +144,7 @@ void ds4_server_unit_tests_run(void) {
     test_kv_cache_eviction_decayed_hits_tie_break_by_age();
     test_kv_cache_eviction_keeps_aligned_continued_frontiers();
     test_monitor_request_lifecycle_reaches_metrics();
+    test_monitor_error_details_in_metrics();
     test_monitor_recent_requests_default_twelve_or_all();
     test_monitor_prometheus_text_uses_vllm_names();
     test_monitor_accept_header_selects_prometheus();

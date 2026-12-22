@@ -141,6 +141,7 @@ void mon_set_cached(server *s, uint64_t id, int cached);
 void mon_first_token(server *s, uint64_t id);
 void mon_token(server *s, uint64_t id, int generated);
 void mon_end(server *s, uint64_t id, const char *finish, int generated, int drafts_offered, int drafts_accepted);
+void mon_end_err(server *s, uint64_t id, const char *finish, int generated, int drafts_offered, int drafts_accepted, const char *error);
 /* 磁盘 KV 缓存事件(event = "parked" 存盘 / "restored" 命中装回); parked/bytes = 事后的条目数与总字节; evicted = 这次存盘挤掉几条 */
 void mon_kv_event(server *s, const char *event, int tokens, int parked, uint64_t bytes, int evicted);
 void mon_metrics_json(server *s, buf *b, bool all_requests);

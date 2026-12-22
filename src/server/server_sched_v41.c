@@ -68,7 +68,12 @@ static bool sched_prefill(server *s, v41_lane *P, int *nl, int n_dec, double *t_
                            j->req.kind == REQ_CHAT ? "chat" : "completion", g->ctx_span,
                            (unsigned long long)(avail_bytes >> 20), (unsigned long long)(peak_bytes >> 20));
             } else {
-                server_mem_diag();   /* 同上: 归属读数先落, 不只报公式 */
+                char err[256] = "";
+                (void)server_v41_mem_admit_retry(s, j, err, sizeof err);
+                if (!err[0]) snprintf(err, sizeof err, "server memory insufficient: prefill peak %llu MiB, MemAvailable %llu MiB",
+                                      (unsigned long long)(peak_bytes >> 20), (unsigned long long)(avail_bytes >> 20));
+                snprintf(g->err, sizeof g->err, "%s", err);
+                g->finish = "error";
                 const uint64_t need_bytes = peak_bytes > UINT64_MAX / 2ull ? UINT64_MAX : 2ull * peak_bytes;
                 const uint64_t after_peak = avail_bytes >= peak_bytes ? avail_bytes - peak_bytes : 0;
                 server_log(DS4_LOG_DEFAULT, "ds4-server: %s ctx=%s 预填峰值 %llu MiB(2×=%llu MiB), 离载后余量 %llu MiB, 预填后只剩 %llu MiB < 地板 %u MiB, 装不下",
