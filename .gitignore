@@ -145,3 +145,4 @@ gguf-tools/bench/data/mmlu_pro.jsonl
 /engram_pack_fp4
 /gen_mini_v41_gguf
 /gguf-tools/amp/amp_avg
+.venv/*

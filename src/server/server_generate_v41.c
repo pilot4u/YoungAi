@@ -469,8 +469,8 @@ void generate_job_v41(server *s, job *j) {
      * ⇒ 两槽留着 —— 本条冷预填后覆盖同一会话的槽(CK_PROMPT/CK_END), 不许把同会话的当前份当废料丢掉. */
     if (!cont && !same) ds4_engine_v41_kv_offload();
     char err[256] = "";
-    if (!server_v41_mem_admit(s, j, err, sizeof err)) {
-        server_log(DS4_LOG_DEFAULT, "ds4-server: %s ctx=0..%d prefill admission refused: %s",
+    if (!server_v41_mem_admit_retry(s, j, err, sizeof err)) {
+        server_log(DS4_LOG_DEFAULT, "ds4-server: %s ctx=0..%d prefill admission refused after KV offload retry: %s",
                    j->req.kind == REQ_CHAT ? "chat" : "completion", j->req.prompt.len, err);
         http_error(j->fd, s->enable_cors, 503, err);
         mon_end(s, j->mon, "error", 0, -1, -1);

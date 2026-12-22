@@ -117,6 +117,11 @@ void ds4_server_unit_tests_run(void) {
     test_thinking_checkpoint_remember_gate();
     test_tool_marker_state_ignores_orphan_end();
     test_canonical_rewrite_rebuilds_when_live_tail_changes();
+    test_v41_admission_retry_offloads_then_admits();
+    test_v41_admission_retry_offloads_once_and_still_refuses();
+    test_v41_admission_retry_skips_offload_when_admitted();
+    test_v41_admission_retry_uses_floor_after_offload();
+    test_v41_admission_retry_does_not_offload_without_proc();
     test_kv_cache_store_len_uses_configured_boundary();
     test_kv_cache_chat_anchor_uses_last_user_before_assistant();
     test_kv_cache_chat_anchor_ignores_multiturn_tail();
