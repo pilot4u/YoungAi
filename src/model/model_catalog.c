@@ -118,7 +118,7 @@ typedef struct { char abs[TR_PATH + 600]; struct stat st; int rank; } mcand;
 typedef struct { mcand *v; int n, cap; const char *base, *keep[2]; } mscan;
 
 static bool base_name_ok(const char *name, const char *base) {
-    if (!strncmp(name, "Qwen4-35B-A3B", 14) && (name[14] == '-' || name[14] == '.')) return true;
+    if (!strncmp(name, "Qwen4-35B-A3B", 13) && (name[13] == '-' || name[13] == '.')) return true;
     const size_t bl = strlen(base);
     return !bl || (!strncmp(name, base, bl) && (name[bl] == '-' || name[bl] == '.'));
 }

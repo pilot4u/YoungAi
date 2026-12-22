@@ -184,6 +184,30 @@ int studio_models_test(const char *base) {
       CHECKM(!strcmp(m_amp, sc1) && !strcmp(m_pt, pt_ck), "mock request received both");
       tr_live = live_save; }
 
+    /* Qwen4 底座也能在模型页列出, 且同目录 posttrain-cal 自动发现 */
+    { char qd[4600], qg[4600], qsc[4600], qcal[4600], qp2[4600], outq[TR_PATH * 2 + 8], hf[4600], hd[4600], fnv1t[40], fvq[40]; unsigned cntq = 0;
+      snprintf(qd, sizeof qd, "%s/gguf/qwen4", d); mk_dir_p(qd);
+      snprintf(qg, sizeof qg, "%s/Qwen4-35B-A3B-1bit.gguf", qd); CHECKM(sparse(qg), "qwen4 sparse");
+      snprintf(qsc, sizeof qsc, "%s/Qwen4-35B-A3B-1bit-restore-engine", qd); mk_dir_p(qsc);
+      snprintf(qp2, sizeof qp2, "%s/gr_L00.bin", qsc); write_str(qp2, "grtest");
+      snprintf(fvq, sizeof fvq, "%016llx %u\n", (unsigned long long)ds4_gr_dir_fnv(qsc, 64, &cntq), cntq);
+      snprintf(qp2, sizeof qp2, "%s/base.fnv", qsc); write_str(qp2, fvq);
+      snprintf(qcal, sizeof qcal, "%s/Qwen4-35B-A3B-1bit-posttrain-cal", qd); mk_dir_p(qcal);
+      snprintf(qp2, sizeof qp2, "%s/amp_L00.bin", qcal); write_str(qp2, "x");
+      snprintf(qp2, sizeof qp2, "%s/base.fnv", qcal); write_str(qp2, fvq);
+      snprintf(hd, sizeof hd, "%s/gguf-tools/scripts", d); mk_dir_p(hd);
+      snprintf(hf, sizeof hf, "%s/hf_install.sh", hd); unlink(hf); write_str(hf, "BASE_REPO=\"deepseek-ai/DeepSeek-V4.1-Flash-1214\"\n");
+      snprintf(fnv1t, sizeof fnv1t, "%s", fvq); fnv1t[strcspn(fnv1t, "\n")] = 0;
+      CHECKM(tr_best_bundled_cal(qg, fnv1t, outq, sizeof outq) && !strcmp(outq, qcal),
+             "tr_best_bundled_cal finds Qwen4 cal: %s", outq);
+      { tr_req r; memset(&r, 0, sizeof r); snprintf(r.method, sizeof r.method, "GET");
+        snprintf(r.path, sizeof r.path, "/api/models/list"); snprintf(r.query, sizeof r.query, "hub=0");
+        out.len = 0; const int rc = tr_models_api(&r, &out, 0, 18000);
+        CHECKM(rc == 200 && out.ptr && strstr(out.ptr, "Qwen4-35B-A3B-1bit.gguf"),
+               "qwen4 listed despite DeepSeek base: %s", out.ptr ? out.ptr : ""); }
+      unlink(hf); { char sh2[4600], cwd2[4096]; if (getcwd(cwd2, sizeof cwd2)) { snprintf(sh2, sizeof sh2, "%s/gguf-tools/scripts/hf_install.sh", cwd2); CHECKM(symlink(sh2, hf) == 0, "restore hf_install symlink"); } }
+    }
+
     unlink(ln); unlink(b); unlink(pick);
     ds4_buf_free(&out);
     tr_init(root_save);
