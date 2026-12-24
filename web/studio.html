@@ -1161,6 +1161,7 @@
         <div class="hm-prog-row"><span id="m-prog-txt"></span><span id="m-prog-spd"></span></div>
       </div>
       <div class="hm-acts">
+        <select id="m-sel" style="display:none;max-width:260px" aria-label="model"></select>
         <button class="primary" id="m-act" data-i18n="m_dl">下载模型</button>
         <button class="danger" id="m-cancel" style="display:none" data-i18n="m_cancel">取消下载</button>
         <button class="ghost" id="m-chat" style="display:none" data-i18n="m_go_chat">去对话</button>
@@ -4436,8 +4437,8 @@ document.addEventListener("contextmenu", e => { if (isApp() && e.target.closest(
 $("k-copy").onclick = () => copyText($("k-new-key").textContent, $("k-copy"));
 document.querySelectorAll("#v-api .snip .copy").forEach(b => b.onclick = () => copyText($(b.dataset.snip).textContent, b));
 
-/* ---------------- 模型 (单一 DeepSeek-V4.1-Flash-1214 卡片) ---------------- */
-let mdata = null, dlPrev = null, dlSpeed = 0;
+/* ---------------- 模型 (本机多模型卡片: 下拉选择 + 加载/删除; 下载走 DeepSeek 包) ---------------- */
+let mdata = null, dlPrev = null, dlSpeed = 0, modelSel = lsGet("ds4.studio.model", "");
 const GB = b => (b / 1e9).toFixed(1) + " GB";
 const modelName = p => (p || "").split("/").pop().replace(/\.gguf$/, "");
 const prettyModelName = p => /DeepSeek-V4\.1-Flash-1214/i.test(p || "") ? "DeepSeek-V4.1-Flash-1214" : modelName(p);
@@ -4472,7 +4473,12 @@ function fmtEta(s) { return !isFinite(s) || s <= 0 ? "" : fmtDur(s); }
 function renderModels() {
   const d = mdata; if (!d) return;
   const mode = status ? status.mode : "", dl = !!d.downloading, h = d.hub || {};
-  const lm = (d.local || []).find(m => /DeepSeek-V4\.1-Flash-1214/i.test(m.path)) || (d.local || [])[0] || null;
+  const models = d.local || [];
+  let lm = models.find(m => m.path === modelSel) || models.find(m => d.loaded && d.loaded.gguf === m.path) || models.find(m => /DeepSeek-V4\.1-Flash-1214/i.test(m.path)) || models[0] || null;
+  if (lm && modelSel !== lm.path) { modelSel = lm.path; lsSet("ds4.studio.model", modelSel); }
+  const msel = $("m-sel"); msel.style.display = models.length > 1 ? "" : "none";
+  msel.replaceChildren(...models.map(m => { const o = node("option", null, prettyModelName(m.path)); o.value = m.path; o.selected = lm && m.path === lm.path; return o; }));
+  msel.onchange = () => { modelSel = msel.value; lsSet("ds4.studio.model", modelSel); renderModels(); };
   const tot = (h.gguf ? h.gguf.bytes : 0) + (h.engram ? h.engram.bytes : 0) + (h.seg ? h.seg.bytes : 0);
   const have = (h.gguf ? h.gguf.have : 0) + (h.engram ? h.engram.have : 0) + (h.seg ? h.seg.have : 0);
   const serving = mode === "serving" && !switching && !!d.loaded, loading = mode === "loading" || !!switching, train = mode === "training";
@@ -4489,7 +4495,7 @@ function renderModels() {
 
   const chips = $("m-chips"); chips.replaceChildren();
   const ramNeed = lm ? lm.bytes : (h.gguf ? h.gguf.bytes : 113556639424);
-  if (lm) chips.appendChild(node("span", "badge", t("m_disk_sz", GB(tot > lm.bytes ? tot : lm.bytes))));
+  if (lm) chips.appendChild(node("span", "badge", t("m_disk_sz", GB(/DeepSeek-V4\.1-Flash-1214/i.test(lm.path) ? (tot > lm.bytes ? tot : lm.bytes) : lm.bytes))));
   else if (tot > 0) chips.appendChild(node("span", "badge", t("m_dl_sz", GB(tot))));
   const mb = memBadge(ramNeed); if (mb) chips.appendChild(mb);
 
